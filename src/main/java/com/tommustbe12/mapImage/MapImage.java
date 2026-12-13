@@ -540,7 +540,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private byte[][] sliceTiles(BufferedImage original, int rows, int cols) {
         int fullW = cols * TILE_SIZE;
         int fullH = rows * TILE_SIZE;
-        BufferedImage scaled = new BufferedImage(fullW, fullH, BufferedImage.TYPE_INT_RGB);
+        BufferedImage scaled = new BufferedImage(fullW, fullH, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = scaled.createGraphics();
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
         g.drawImage(original, 0, 0, fullW, fullH, null);
@@ -553,7 +553,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 byte[] pixels = new byte[TILE_SIZE * TILE_SIZE];
                 for (int y = 0; y < TILE_SIZE; y++) {
                     for (int x = 0; x < TILE_SIZE; x++) {
-                        java.awt.Color c = new java.awt.Color(scaled.getRGB(tileX * TILE_SIZE + x, tileY * TILE_SIZE + y));
+                        java.awt.Color c = new java.awt.Color(scaled.getRGB(tileX * TILE_SIZE + x, tileY * TILE_SIZE + y), true);
                         pixels[y * TILE_SIZE + x] = org.bukkit.map.MapPalette.matchColor(c);
                     }
                 }
