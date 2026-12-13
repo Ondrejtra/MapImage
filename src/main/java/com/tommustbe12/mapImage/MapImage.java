@@ -11,7 +11,9 @@ import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -109,6 +111,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     public void onEnable() {
         this.getCommand("mapimage").setExecutor(this);
         saveDefaultConfig();
+        if (!configReadable()) {
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         config = getConfig();
         config.options().copyDefaults(true);
         saveConfigSafely();
@@ -918,6 +924,17 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             return true;
         } catch (IOException e) {
             getLogger().log(Level.SEVERE, "Failed to save " + dataFile.getName(), e);
+            return false;
+        }
+    }
+
+    private boolean configReadable() {
+        try {
+            new YamlConfiguration().load(new File(getDataFolder(), "config.yml"));
+            return true;
+        } catch (IOException | InvalidConfigurationException e) {
+            getLogger().log(Level.SEVERE, "Could not read config.yml, disabling MapImage. "
+                    + "Fix the config and restart the server to re-enable.", e);
             return false;
         }
     }
