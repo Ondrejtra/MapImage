@@ -17,6 +17,7 @@ import org.bukkit.map.MapCanvas;
 import org.bukkit.map.MapView;
 import org.bukkit.map.MapRenderer;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.StringUtil;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -28,6 +29,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
@@ -36,8 +38,10 @@ import java.net.URLConnection;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +55,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class MapImage extends JavaPlugin implements CommandExecutor {
 
@@ -71,6 +77,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 10000;
     private static final int RESTORE_THREADS = 4;
+    private static final int SIZE_SUGGESTION_LIMIT = 4;
+    private static final int LOCAL_SUGGESTION_DEPTH = 4;
 
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
@@ -159,9 +167,103 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private boolean hasPermission(Player player, String permission, boolean allowedForEveryone) {
-        if ((allowedForEveryone && config.getBoolean("allow-everyone")) || player.hasPermission(permission)) return true;
+        if (canUse(player, permission, allowedForEveryone)) return true;
         player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
         return false;
+    }
+
+    private boolean canUse(Player player, String permission, boolean allowedForEveryone) {
+        return (allowedForEveryone && config.getBoolean("allow-everyone")) || player.hasPermission(permission);
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
+        if (!(sender instanceof Player player) || args.length == 0) return Collections.emptyList();
+        String token = args[args.length - 1];
+        if (args.length == 1) {
+            List<String> subcommands = new ArrayList<>();
+            if (canUse(player, "mapimage.create", true)) subcommands.add("create");
+            if (canUse(player, "mapimage.local", false)) subcommands.add("local");
+            if (canUse(player, "mapimage.get", true)) {
+                subcommands.add("get");
+                subcommands.add("list");
+            }
+            if (canDeleteOwn(player) || player.hasPermission("mapimage.delete.others")) subcommands.add("delete");
+            return StringUtil.copyPartialMatches(token, subcommands, new ArrayList<>());
+        }
+
+        List<String> options = new ArrayList<>();
+        switch (args[0].toLowerCase(Locale.ROOT)) {
+            case "create" -> {
+                if (!canUse(player, "mapimage.create", true)) break;
+                if (args.length == 2) options.addAll(List.of("https://", "http://"));
+                if (args.length == 3) options.addAll(sizeSuggestions());
+                if (args.length == 4) addAliasSuggestion(options, args[1]);
+            }
+            case "local" -> {
+                if (!canUse(player, "mapimage.local", false)) break;
+                if (args.length == 2) options.addAll(localImageNames());
+                if (args.length == 3) options.addAll(sizeSuggestions());
+                if (args.length == 4) addAliasSuggestion(options, args[1]);
+            }
+            case "get" -> {
+                if (args.length == 2 && canUse(player, "mapimage.get", true)) options.addAll(imageAliases(null));
+            }
+            case "list" -> {
+                if (args.length == 2 && canUse(player, "mapimage.get", true)) {
+                    int pages = (imageAliases(null).size() + LIST_PAGE_SIZE - 1) / LIST_PAGE_SIZE;
+                    for (int page = 1; page <= pages; page++) options.add(String.valueOf(page));
+                }
+            }
+            case "delete" -> {
+                if (args.length != 2) break;
+                if (player.hasPermission("mapimage.delete.others")) options.addAll(imageAliases(null));
+                else if (canDeleteOwn(player)) options.addAll(imageAliases(player.getUniqueId()));
+            }
+            default -> {
+            }
+        }
+        return StringUtil.copyPartialMatches(token, options, new ArrayList<>());
+    }
+
+    private List<String> sizeSuggestions() {
+        int maxRows = maxSize[0] > 0 ? maxSize[0] : SIZE_SUGGESTION_LIMIT;
+        int maxCols = maxSize[1] > 0 ? maxSize[1] : SIZE_SUGGESTION_LIMIT;
+        List<String> sizes = new ArrayList<>();
+        for (int rows = 1; rows <= maxRows; rows++) {
+            for (int cols = 1; cols <= maxCols; cols++) sizes.add(rows + "x" + cols);
+        }
+        return sizes;
+    }
+
+    private void addAliasSuggestion(List<String> options, String input) {
+        String name = imageName(input);
+        if (!name.isEmpty()) options.add(uniqueAlias(name));
+    }
+
+    private List<String> imageAliases(UUID author) {
+        ConfigurationSection images = data.getConfigurationSection("images");
+        if (images == null) return Collections.emptyList();
+        List<String> aliases = new ArrayList<>();
+        for (String alias : images.getKeys(false)) {
+            if (author == null || author.toString().equals(images.getString(alias + ".author"))) aliases.add(alias);
+        }
+        aliases.sort(null);
+        return aliases;
+    }
+
+    private List<String> localImageNames() {
+        Path folder = getDataFolder().toPath();
+        if (!Files.isDirectory(folder)) return Collections.emptyList();
+        try (Stream<Path> files = Files.walk(folder, LOCAL_SUGGESTION_DEPTH)) {
+            return files.filter(Files::isRegularFile)
+                    .filter(file -> IMAGE_EXTENSIONS.stream().anyMatch(file.getFileName().toString().toLowerCase(Locale.ROOT)::endsWith))
+                    .map(file -> folder.relativize(file).toString().replace(File.separatorChar, '/'))
+                    .sorted()
+                    .collect(Collectors.toList());
+        } catch (IOException | UncheckedIOException e) {
+            return Collections.emptyList();
+        }
     }
 
     private boolean canDeleteOwn(Player player) {
@@ -735,6 +837,11 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private String defaultAliasBase(String input) {
+        String name = imageName(input);
+        return name.isEmpty() ? UUID.randomUUID().toString() : name;
+    }
+
+    private String imageName(String input) {
         String name = input;
         if (input.startsWith("http://") || input.startsWith("https://")) {
             try {
@@ -747,8 +854,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         name = name.substring(name.lastIndexOf('/') + 1);
         int dot = name.lastIndexOf('.');
         if (dot > 0) name = name.substring(0, dot);
-        name = name.replaceAll("[^A-Za-z0-9_-]", "").toLowerCase(Locale.ROOT);
-        return name.isEmpty() ? UUID.randomUUID().toString() : name;
+        return name.replaceAll("[^A-Za-z0-9_-]", "").toLowerCase(Locale.ROOT);
     }
 
     private int[] readLimit(String key) {
