@@ -1,12 +1,17 @@
 package com.tommustbe12.mapImage;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -31,14 +36,18 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -63,7 +72,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
     private FileConfiguration config;
     private File dataFile;
-    private YamlConfiguration data;
+    private final Map<String, ImageEntry> images = new LinkedHashMap<>();
+    private final List<Integer> deletedMaps = new ArrayList<>();
+    private boolean dataLoaded;
     private final Queue<Runnable> mapQueue = new ConcurrentLinkedQueue<>();
     private final Set<String> pendingAliases = ConcurrentHashMap.newKeySet();
     private int[] maxSize;
@@ -85,6 +96,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private static final int SIZE_SUGGESTION_LIMIT = 4;
     private static final int LOCAL_SUGGESTION_DEPTH = 4;
     private static final int DELETED_MAPS_WARNING = 500;
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
@@ -99,7 +111,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         saveDefaultConfig();
         config = getConfig();
         config.options().copyDefaults(true);
-        saveConfig();
+        saveConfigSafely();
         maxSize = readLimit("max-size");
         maxSourceDimensions = readLimit("max-source-dimensions");
         maxSourceMegabytes = readCount("max-source-size", 0);
@@ -109,8 +121,12 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         if (maxSourceDimensions[0] == 0) getLogger().warning("max-source-dimensions is disabled, source images of any dimensions are accepted.");
         if (maxSourceMegabytes == 0) getLogger().warning("max-source-size is disabled, source images of any file size are accepted.");
 
-        dataFile = new File(getDataFolder(), "images.yml");
-        data = YamlConfiguration.loadConfiguration(dataFile);
+        dataFile = new File(getDataFolder(), "images.json");
+        if (!loadData()) {
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        dataLoaded = true;
         migrateLegacyMaps();
 
         Bukkit.getScheduler().runTaskTimer(this, () -> {
@@ -134,7 +150,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
     @Override
     public void onDisable() {
-        if (data != null) saveDataNow();
+        if (dataLoaded) saveDataNow();
     }
 
     @Override
@@ -250,11 +266,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private List<String> imageAliases(UUID author) {
-        ConfigurationSection images = data.getConfigurationSection("images");
-        if (images == null) return Collections.emptyList();
         List<String> aliases = new ArrayList<>();
-        for (String alias : images.getKeys(false)) {
-            if (author == null || author.toString().equals(images.getString(alias + ".author"))) aliases.add(alias);
+        for (ImageEntry entry : images.values()) {
+            if (author == null || author.equals(entry.author())) aliases.add(entry.alias());
         }
         aliases.sort(null);
         return aliases;
@@ -303,14 +317,12 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             return;
         }
 
-        List<Integer> deletedMaps = new ArrayList<>(data.getIntegerList("deleted-maps"));
         for (int mapId : entry.mapIds()) {
             if (mapId < 0) continue;
             blankMap(mapId);
             deletedMaps.add(mapId);
         }
-        data.set("deleted-maps", deletedMaps);
-        data.set("images." + entry.alias(), null);
+        images.remove(entry.alias());
         cacheFile(entry.alias()).delete();
         saveData();
         player.sendMessage(ChatColor.GREEN + "Deleted image '" + entry.alias() + "'.");
@@ -342,8 +354,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             }
         }
 
-        ConfigurationSection images = data.getConfigurationSection("images");
-        List<String> aliases = images == null ? new ArrayList<>() : new ArrayList<>(images.getKeys(false));
+        List<String> aliases = new ArrayList<>(images.keySet());
         if (aliases.isEmpty()) {
             player.sendMessage(ChatColor.YELLOW + "There are no images.");
             return;
@@ -550,23 +561,16 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private void restoreImages() {
-        List<Integer> deletedMaps = data.getIntegerList("deleted-maps");
         if (deletedMaps.size() > DELETED_MAPS_WARNING) {
             getLogger().warning(deletedMaps.size() + " deleted maps are kept blank, which delays rendering images on startup. "
-                    + "To prune them, stop the server and remove entries from 'deleted-maps' in images.yml; "
+                    + "To prune them, stop the server and remove entries from 'deleted-maps' in images.json; "
                     + "removed maps that still exist in the world may show their old map contents instead of staying blank.");
         }
         for (int mapId : deletedMaps) {
             mapQueue.add(() -> blankMap(mapId));
         }
 
-        ConfigurationSection images = data.getConfigurationSection("images");
-        if (images == null) return;
-        List<ImageEntry> entries = new ArrayList<>();
-        for (String alias : images.getKeys(false)) {
-            ImageEntry entry = readImage(alias);
-            if (entry != null) entries.add(entry);
-        }
+        List<ImageEntry> entries = new ArrayList<>(images.values());
 
         boolean refetch = config.getBoolean("refetch-on-startup");
         for (ImageEntry entry : entries) {
@@ -620,10 +624,11 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private void writeCache(String alias, byte[][] tiles) {
-        File file = cacheFile(alias);
-        file.getParentFile().mkdirs();
-        try (OutputStream out = Files.newOutputStream(file.toPath())) {
-            for (byte[] tile : tiles) out.write(tile);
+        int tileBytes = TILE_SIZE * TILE_SIZE;
+        byte[] all = new byte[tiles.length * tileBytes];
+        for (int i = 0; i < tiles.length; i++) System.arraycopy(tiles[i], 0, all, i * tileBytes, tileBytes);
+        try {
+            writeAtomically(cacheFile(alias).toPath(), all);
         } catch (IOException e) {
             getLogger().log(Level.WARNING, "Failed to write cache for image '" + alias + "'", e);
         }
@@ -813,56 +818,102 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
 
         if (!saveDataNow()) {
-            getLogger().severe("Could not save images.yml; legacy maps stay in config.yml.");
+            getLogger().severe("Could not save " + dataFile.getName() + "; legacy maps stay in config.yml.");
             return;
         }
         config.set("maps", null);
-        saveConfig();
+        saveConfigSafely();
         getLogger().info("Migrated " + migratedMaps + " legacy maps into " + migratedImages + " images.");
     }
 
     private ImageEntry readImage(String alias) {
-        ConfigurationSection section = data.getConfigurationSection("images." + alias);
-        if (section == null) return null;
-        String source = section.getString("source", "url");
-        String location = "local".equals(source) ? section.getString("file") : section.getString("url");
-        if (location == null) return null;
-        String authorString = section.getString("author");
-        UUID author = null;
-        if (authorString != null) {
-            try {
-                author = UUID.fromString(authorString);
-            } catch (IllegalArgumentException ignored) {}
-        }
-        return new ImageEntry(alias, source, location, section.getInt("rows", 1), section.getInt("cols", 1),
-                section.getIntegerList("maps"), author);
+        return images.get(alias);
     }
 
     private void saveImage(ImageEntry entry) {
-        ConfigurationSection section = data.createSection("images." + entry.alias());
-        section.set("source", entry.source());
-        section.set("local".equals(entry.source()) ? "file" : "url", entry.location());
-        section.set("rows", entry.rows());
-        section.set("cols", entry.cols());
-        if (entry.author() != null) section.set("author", entry.author().toString());
-        section.set("maps", entry.mapIds());
+        images.put(entry.alias(), entry);
+    }
+
+    private boolean loadData() {
+        if (!dataFile.exists()) return true;
+        try {
+            JsonObject root = JsonParser.parseString(Files.readString(dataFile.toPath())).getAsJsonObject();
+            if (root.has("images")) {
+                for (Map.Entry<String, JsonElement> image : root.getAsJsonObject("images").entrySet()) {
+                    images.put(image.getKey(), parseImage(image.getKey(), image.getValue().getAsJsonObject()));
+                }
+            }
+            if (root.has("deleted-maps")) {
+                for (JsonElement mapId : root.getAsJsonArray("deleted-maps")) deletedMaps.add(mapId.getAsInt());
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            getLogger().log(Level.SEVERE, "Could not read " + dataFile.getName() + ", disabling MapImage. "
+                    + "The file is left unchanged; fix or restore it, then restart the server.", e);
+            return false;
+        }
+    }
+
+    private static ImageEntry parseImage(String alias, JsonObject json) {
+        if (!ALIAS_PATTERN.matcher(alias).matches() || !alias.equals(alias.toLowerCase(Locale.ROOT))) {
+            throw new IllegalStateException("invalid alias '" + alias + "'");
+        }
+        String source = json.has("source") ? json.get("source").getAsString() : "url";
+        if (!"url".equals(source) && !"local".equals(source)) {
+            throw new IllegalStateException("image '" + alias + "' has an invalid source '" + source + "'");
+        }
+        String location = required(json, alias, "local".equals(source) ? "file" : "url").getAsString();
+        int rows = required(json, alias, "rows").getAsInt();
+        int cols = required(json, alias, "cols").getAsInt();
+        if (rows < 1 || cols < 1) throw new IllegalStateException("image '" + alias + "' has an invalid size");
+        List<Integer> mapIds = new ArrayList<>();
+        for (JsonElement mapId : required(json, alias, "maps").getAsJsonArray()) mapIds.add(mapId.getAsInt());
+        UUID author = json.has("author") ? UUID.fromString(json.get("author").getAsString()) : null;
+        return new ImageEntry(alias, source, location, rows, cols, mapIds, author);
+    }
+
+    private static JsonElement required(JsonObject json, String alias, String key) {
+        JsonElement value = json.get(key);
+        if (value == null || value.isJsonNull()) throw new IllegalStateException("image '" + alias + "' has no " + key);
+        return value;
+    }
+
+    private String dataToJson() {
+        JsonObject imageObjects = new JsonObject();
+        for (ImageEntry entry : images.values()) {
+            JsonObject json = new JsonObject();
+            json.addProperty("source", entry.source());
+            json.addProperty("local".equals(entry.source()) ? "file" : "url", entry.location());
+            json.addProperty("rows", entry.rows());
+            json.addProperty("cols", entry.cols());
+            if (entry.author() != null) json.addProperty("author", entry.author().toString());
+            JsonArray maps = new JsonArray();
+            for (int mapId : entry.mapIds()) maps.add(mapId);
+            json.add("maps", maps);
+            imageObjects.add(entry.alias(), json);
+        }
+        JsonArray deleted = new JsonArray();
+        for (int mapId : deletedMaps) deleted.add(mapId);
+        JsonObject root = new JsonObject();
+        root.add("images", imageObjects);
+        root.add("deleted-maps", deleted);
+        return GSON.toJson(root);
     }
 
     private void saveData() {
-        String yaml = data.saveToString();
+        String json = dataToJson();
         long version = ++dataVersion;
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> writeData(yaml, version));
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> writeData(json, version));
     }
 
     private boolean saveDataNow() {
-        return writeData(data.saveToString(), ++dataVersion);
+        return writeData(dataToJson(), ++dataVersion);
     }
 
-    private synchronized boolean writeData(String yaml, long version) {
+    private synchronized boolean writeData(String json, long version) {
         if (version <= writtenDataVersion) return true;
         try {
-            dataFile.getParentFile().mkdirs();
-            Files.writeString(dataFile.toPath(), yaml);
+            writeAtomically(dataFile.toPath(), json.getBytes(StandardCharsets.UTF_8));
             writtenDataVersion = version;
             return true;
         } catch (IOException e) {
@@ -871,8 +922,32 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
     }
 
+    private void saveConfigSafely() {
+        try {
+            writeAtomically(new File(getDataFolder(), "config.yml").toPath(), config.saveToString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            getLogger().log(Level.SEVERE, "Failed to save config.yml", e);
+        }
+    }
+
+    private static void writeAtomically(Path target, byte[] content) throws IOException {
+        Files.createDirectories(target.getParent());
+        Path temp = target.resolveSibling(target.getFileName() + ".tmp");
+        try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+            ByteBuffer buffer = ByteBuffer.wrap(content);
+            while (buffer.hasRemaining()) channel.write(buffer);
+            channel.force(true);
+        }
+        try {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
     private boolean aliasTaken(String alias) {
-        return pendingAliases.contains(alias) || data.isConfigurationSection("images." + alias);
+        return pendingAliases.contains(alias) || images.containsKey(alias);
     }
 
     private String uniqueAlias(String base) {

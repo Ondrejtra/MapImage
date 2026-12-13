@@ -12,7 +12,7 @@ By default, the server downloads every image again on each startup, so it needs 
 - `/mapimage list [page]` lists all images by alias.
 - `/mapimage delete <alias>` deletes an image you created; OPs can delete any image. Its existing maps go blank.
 
-Images are stored in `images.yml` in the plugin's data folder. Maps created by version <2.0 (stored in `config.yml`) are moved there automatically on the first start.
+Images are stored in `images.json` in the plugin's data folder. Maps created by version <=2.0 (stored in `config.yml`) are migrated automatically on the first start.
 
 ## Permissions
 All permissions default to OPs. A permission plugin is required for finer control.
