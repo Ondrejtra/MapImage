@@ -119,25 +119,44 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             return true;
         }
 
-        if (!config.getBoolean("allow-everyone") && !player.isOp() && !player.hasPermission("mapimage.use")) {
-            player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
-            return true;
-        }
-
         if (args.length < 1) {
             sendUsage(player);
             return true;
         }
 
         switch (args[0].toLowerCase()) {
-            case "create" -> handleCreate(player, args, "url");
-            case "local" -> handleCreate(player, args, "local");
-            case "get" -> handleGet(player, args);
-            case "list" -> handleList(player, args);
-            case "delete" -> handleDelete(player, args);
+            case "create" -> {
+                if (hasPermission(player, "mapimage.create", true)) handleCreate(player, args, "url");
+            }
+            case "local" -> {
+                if (hasPermission(player, "mapimage.local", false)) handleCreate(player, args, "local");
+            }
+            case "get" -> {
+                if (hasPermission(player, "mapimage.get", true)) handleGet(player, args);
+            }
+            case "list" -> {
+                if (hasPermission(player, "mapimage.get", true)) handleList(player, args);
+            }
+            case "delete" -> {
+                if (canDeleteOwn(player) || player.hasPermission("mapimage.delete.others")) {
+                    handleDelete(player, args);
+                } else {
+                    player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
+                }
+            }
             default -> sendUsage(player);
         }
         return true;
+    }
+
+    private boolean hasPermission(Player player, String permission, boolean allowedForEveryone) {
+        if ((allowedForEveryone && config.getBoolean("allow-everyone")) || player.hasPermission(permission)) return true;
+        player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
+        return false;
+    }
+
+    private boolean canDeleteOwn(Player player) {
+        return config.getBoolean("allow-everyone") || player.hasPermission("mapimage.create") || player.hasPermission("mapimage.local");
     }
 
     private void sendUsage(Player player) {
@@ -159,8 +178,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             player.sendMessage(ChatColor.RED + "No image with alias '" + args[1] + "'.");
             return;
         }
-        if (!player.isOp() && !player.getUniqueId().equals(entry.author())) {
-            player.sendMessage(ChatColor.RED + "You can only delete images you created.");
+        boolean own = player.getUniqueId().equals(entry.author());
+        if (!player.hasPermission("mapimage.delete.others") && !(own && canDeleteOwn(player))) {
+            player.sendMessage(ChatColor.RED + (own ? "You don't have permission to use this command." : "You can only delete images you created."));
             return;
         }
 

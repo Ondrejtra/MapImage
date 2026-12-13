@@ -4,9 +4,25 @@ main: com.tommustbe12.mapImage.MapImage
 api-version: '1.20'
 commands:
   mapimage:
-    description: Turns an image URL into a Minecraft map
+    description: Creates and manages maps made from images
     usage: /mapimage <create|local|get|list|delete> ...
 permissions:
   mapimage.use:
-    description: Allows use of /mapimage
+    description: Grants mapimage.get, mapimage.create and mapimage.local
+    default: op
+    children:
+      mapimage.get: true
+      mapimage.create: true
+      mapimage.local: true
+  mapimage.get:
+    description: Allows /mapimage get and list
+    default: op
+  mapimage.create:
+    description: Allows /mapimage create and deleting your own images
+    default: op
+  mapimage.local:
+    description: Allows /mapimage local and deleting your own images
+    default: op
+  mapimage.delete.others:
+    description: Allows deleting images created by other players
     default: op

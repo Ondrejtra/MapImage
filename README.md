@@ -14,10 +14,18 @@ By default, the server downloads every image again on each startup, so it needs 
 
 Images are stored in `images.yml` in the plugin's data folder. Maps created by version <2.0 (stored in `config.yml`) are moved there automatically on the first start.
 
+## Permissions
+All permissions default to OPs. A permission plugin is required for finer control.
+- `mapimage.use`: grants `mapimage.get`, `mapimage.create` and `mapimage.local`.
+- `mapimage.get`: `get` and `list`.
+- `mapimage.create`: `create` and deleting your own images.
+- `mapimage.local`: `local` and deleting your own images.
+- `mapimage.delete.others`: deleting images created by other players.
+
 ## Config
 - `allow-everyone` (default `false`)
-    - if `false` players need the `mapimage.use` permission, which is default to OPs. A permission plugin is required for finer control.
-    - if `true` everyone can use the plugin (players can only delete images they created, OPs can delete all images).
+    - if `false` players need the permissions listed above, which default to OPs.
+    - if `true` everyone can use `create`, `get`, `list` and delete their own images. `local` and deleting images of others still need their permissions.
 - `refetch-on-startup` (default `true`)
     - if `true` every image is downloaded (or re-read from its file) again on each start.
     - if `false` images never update, they are rendered from the pixel cache in `cache/<alias>.imap.bin` and downloaded only when if that cache is missing.
