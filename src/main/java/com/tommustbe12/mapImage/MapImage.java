@@ -310,7 +310,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                         pendingAliases.remove(finalAlias);
                         return;
                     }
-                    location = imageFile.getName();
+                    location = getDataFolder().toPath().relativize(imageFile.toPath()).toString().replace(File.separatorChar, '/');
                     original = loadImageFile(imageFile);
                 } else {
                     location = input;
