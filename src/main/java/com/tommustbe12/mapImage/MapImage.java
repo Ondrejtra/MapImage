@@ -298,6 +298,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 }
                 if (original == null) {
                     player.sendMessage(ChatColor.RED + "Failed to load image.");
+                    getLogger().warning("Could not load " + location + " for new image '" + finalAlias + "': not a readable image.");
                     pendingAliases.remove(finalAlias);
                     return;
                 }
@@ -388,22 +389,23 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                     byte[][] tiles = refetch ? null : readCache(entry);
                     if (tiles == null) {
                         BufferedImage original = null;
+                        IOException error = null;
                         try {
                             original = loadImage(entry);
                         } catch (IOException e) {
-                            getLogger().log(Level.WARNING, "Failed to load " + entry.location(), e);
+                            error = e;
                         }
                         if (original != null) {
                             tiles = sliceTiles(original, entry.rows(), entry.cols());
                             writeCache(entry.alias(), tiles);
-                        } else if (refetch) {
-                            tiles = readCache(entry);
+                        } else {
+                            if (refetch) tiles = readCache(entry);
+                            getLogger().log(Level.WARNING, "Could not load " + entry.location() + " for image '" + entry.alias() + "'"
+                                    + (error == null ? " (file not found or not a readable image)" : "")
+                                    + (tiles != null ? ", using cached pixels." : ", its maps stay blank."), error);
                         }
                     }
-                    if (tiles == null) {
-                        getLogger().warning("Cannot re-render image '" + entry.alias() + "': failed to load " + entry.location());
-                        continue;
-                    }
+                    if (tiles == null) continue;
                     for (int i = 0; i < tiles.length && i < entry.mapIds().size(); i++) {
                         int mapId = entry.mapIds().get(i);
                         if (mapId < 0) continue;
