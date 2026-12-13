@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLConnection;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -65,6 +66,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private static final int TILE_SIZE = 128;
     private static final int MAPS_PER_TICK = 2;
     private static final int LIST_PAGE_SIZE = 10;
+    private static final int CONNECT_TIMEOUT_MS = 10000;
+    private static final int READ_TIMEOUT_MS = 10000;
 
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
@@ -105,11 +108,6 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }, 1L, 1L);
 
         restoreImages();
-    }
-
-    @Override
-    public void onDisable() {
-        saveConfig();
     }
 
     @Override
@@ -407,6 +405,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             for (ImageEntry entry : entries) {
                 try {
                     byte[][] tiles = refetch ? null : readCache(entry);
+                    boolean loaded = false;
                     if (tiles == null) {
                         BufferedImage original = null;
                         IOException error = null;
@@ -417,7 +416,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                         }
                         if (original != null) {
                             tiles = sliceTiles(original, entry.rows(), entry.cols());
-                            writeCache(entry.alias(), tiles);
+                            loaded = true;
                         } else {
                             if (refetch) tiles = readCache(entry);
                             getLogger().log(Level.WARNING, "Could not load " + entry.location() + " for image '" + entry.alias() + "'"
@@ -426,17 +425,24 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                         }
                     }
                     if (tiles == null) continue;
-                    for (int i = 0; i < tiles.length && i < entry.mapIds().size(); i++) {
-                        int mapId = entry.mapIds().get(i);
-                        if (mapId < 0) continue;
-                        byte[] pixels = tiles[i];
-                        mapQueue.add(() -> applyRendererToExistingMap(mapId, pixels));
-                    }
+                    byte[][] restoredTiles = tiles;
+                    boolean updateCache = loaded;
+                    mapQueue.add(() -> applyRestoredImage(entry, restoredTiles, updateCache));
                 } catch (Exception e) {
                     getLogger().log(Level.WARNING, "Failed to re-render image '" + entry.alias() + "'", e);
                 }
             }
         });
+    }
+
+    private void applyRestoredImage(ImageEntry entry, byte[][] tiles, boolean updateCache) {
+        ImageEntry current = readImage(entry.alias());
+        if (current == null || !current.mapIds().equals(entry.mapIds())) return;
+        if (updateCache) writeCache(entry.alias(), tiles);
+        for (int i = 0; i < tiles.length && i < entry.mapIds().size(); i++) {
+            int mapId = entry.mapIds().get(i);
+            if (mapId >= 0) applyRendererToExistingMap(mapId, tiles[i]);
+        }
     }
 
     private File cacheFile(String alias) {
@@ -487,7 +493,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private BufferedImage loadImageUrl(String url) throws IOException {
-        try (InputStream in = new URL(url).openStream()) {
+        URLConnection connection = new URL(url).openConnection();
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(READ_TIMEOUT_MS);
+        try (InputStream in = connection.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             long total = 0;
