@@ -3,3 +3,5 @@ refetch-on-startup: true
 max-size: 4x4
 max-source-dimensions: 4096x4096
 max-source-size: 25
+max-concurrent-creations: 2
+creation-queue-size: 10

@@ -39,6 +39,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -70,13 +71,17 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private int maxSourceMegabytes;
     private long dataVersion;
     private long writtenDataVersion;
+    private int maxConcurrentLoads;
+    private int loadQueueSize;
+    private int activeLoads;
+    private int queuedPlayerLoads;
+    private final Queue<LoadJob> waitingLoads = new ArrayDeque<>();
 
     private static final int TILE_SIZE = 128;
     private static final int MAPS_PER_TICK = 2;
     private static final int LIST_PAGE_SIZE = 10;
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 10000;
-    private static final int RESTORE_THREADS = 4;
     private static final int SIZE_SUGGESTION_LIMIT = 4;
     private static final int LOCAL_SUGGESTION_DEPTH = 4;
 
@@ -96,7 +101,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         saveConfig();
         maxSize = readLimit("max-size");
         maxSourceDimensions = readLimit("max-source-dimensions");
-        maxSourceMegabytes = readMegabytes("max-source-size");
+        maxSourceMegabytes = readCount("max-source-size", 0);
+        maxConcurrentLoads = readCount("max-concurrent-creations", 1);
+        loadQueueSize = readCount("creation-queue-size", 0);
         if (maxSize[0] == 0) getLogger().warning("max-size is disabled, players can create images of any size.");
         if (maxSourceDimensions[0] == 0) getLogger().warning("max-source-dimensions is disabled, source images of any dimensions are accepted.");
         if (maxSourceMegabytes == 0) getLogger().warning("max-source-size is disabled, source images of any file size are accepted.");
@@ -410,7 +417,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         final UUID author = player.getUniqueId();
         final World world = player.getWorld();
 
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+        LoadResult result = submitLoad(() -> {
             try {
                 BufferedImage original;
                 String location;
@@ -445,7 +452,47 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 player.sendMessage(ChatColor.RED + (e instanceof ImageLoadException ? e.getMessage() : "The file is not a readable image."));
                 getLogger().log(Level.WARNING, "Error processing image: " + input, e);
             }
+        }, true);
+        if (result == LoadResult.QUEUED) {
+            player.sendMessage(ChatColor.YELLOW + "The server is busy, your image is queued.");
+        } else if (result == LoadResult.DENIED) {
+            pendingAliases.remove(alias);
+            player.sendMessage(ChatColor.RED + "The server is busy, try again later.");
+        }
+    }
+
+    private synchronized LoadResult submitLoad(Runnable job, boolean fromPlayer) {
+        if (activeLoads < maxConcurrentLoads) {
+            activeLoads++;
+            runLoad(job);
+            return LoadResult.STARTED;
+        }
+        if (fromPlayer) {
+            if (queuedPlayerLoads >= loadQueueSize) return LoadResult.DENIED;
+            queuedPlayerLoads++;
+        }
+        waitingLoads.add(new LoadJob(job, fromPlayer));
+        return LoadResult.QUEUED;
+    }
+
+    private void runLoad(Runnable job) {
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                job.run();
+            } finally {
+                finishLoad();
+            }
         });
+    }
+
+    private synchronized void finishLoad() {
+        LoadJob next = waitingLoads.poll();
+        if (next == null) {
+            activeLoads--;
+            return;
+        }
+        if (next.fromPlayer()) queuedPlayerLoads--;
+        runLoad(next.job());
     }
 
     private void queueMapCreation(Player player, World world, ImageEntry template, byte[][] tiles) {
@@ -515,15 +562,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
 
         boolean refetch = config.getBoolean("refetch-on-startup");
-        Queue<ImageEntry> pending = new ConcurrentLinkedQueue<>(entries);
-        int workers = Math.min(RESTORE_THREADS, entries.size());
-        for (int i = 0; i < workers; i++) {
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                ImageEntry entry;
-                while ((entry = pending.poll()) != null) {
-                    restoreImage(entry, refetch);
-                }
-            });
+        for (ImageEntry entry : entries) {
+            submitLoad(() -> restoreImage(entry, refetch), false);
         }
     }
 
@@ -873,8 +913,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         return new int[]{Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
     }
 
-    private int readMegabytes(String key) {
-        if (config.isInt(key) && config.getInt(key) >= 0) return config.getInt(key);
+    private int readCount(String key, int min) {
+        if (config.isInt(key) && config.getInt(key) >= min) return config.getInt(key);
         int fallback = config.getDefaults().getInt(key);
         getLogger().warning("Invalid " + key + " '" + config.get(key) + "' in config.yml, using " + fallback + ".");
         return fallback;
@@ -1006,6 +1046,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             super(message, cause);
         }
     }
+
+    private enum LoadResult { STARTED, QUEUED, DENIED }
+
+    private record LoadJob(Runnable job, boolean fromPlayer) {}
 
     private record ImageEntry(String alias, String source, String location, int rows, int cols,
                               List<Integer> mapIds, UUID author) {}

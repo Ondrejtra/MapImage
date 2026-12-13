@@ -35,6 +35,10 @@ All permissions default to OPs. A permission plugin is required for finer contro
     - the largest source image accepted, in pixels, HxW. `0x0` disables the limit.
 - `max-source-size` (default `25`)
     - the largest source image accepted, in MB. `0` disables the limit.
+- `max-concurrent-creations` (default `2`)
+    - how many images are loaded at the same time, shared by `create`, `local` and loading images on startup. Must be at least `1`.
+- `creation-queue-size` (default `10`)
+    - how many `create` and `local` requests wait when all slots are busy. `0` disables the queue.
 
 ## Building
 Requires JDK 17 (or newer). The plugin can be built using maven:
