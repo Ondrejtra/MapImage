@@ -720,9 +720,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private File resolveLocalFile(String name) {
         File dataFolder = getDataFolder();
         if (!dataFolder.exists()) dataFolder.mkdirs();
+        if (Arrays.asList(name.split("[/\\\\]")).contains("..")) return null;
 
         File direct = new File(dataFolder, name);
-        if (direct.exists() && direct.isFile()) return direct;
+        if (isFileInFolder(direct, dataFolder)) return direct;
 
         String baseName = name;
         for (String ext : IMAGE_EXTENSIONS) {
@@ -734,10 +735,18 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
         for (String ext : IMAGE_EXTENSIONS) {
             File candidate = new File(dataFolder, baseName + ext);
-            if (candidate.exists() && candidate.isFile()) return candidate;
+            if (isFileInFolder(candidate, dataFolder)) return candidate;
         }
 
         return null;
+    }
+
+    private static boolean isFileInFolder(File file, File folder) {
+        try {
+            return file.isFile() && file.getCanonicalFile().toPath().startsWith(folder.getCanonicalFile().toPath());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private ItemStack createMapItem(MapView view) {
