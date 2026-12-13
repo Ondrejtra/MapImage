@@ -54,6 +54,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private static final int TILE_SIZE = 128;
     private static final int MAX_DIMENSION = 512;
     private static final int MAPS_PER_TICK = 2;
+    private static final int LIST_PAGE_SIZE = 10;
 
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
@@ -117,6 +118,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             case "create" -> handleCreate(player, args, "url");
             case "local" -> handleCreate(player, args, "local");
             case "get" -> handleGet(player, args);
+            case "list" -> handleList(player, args);
             default -> sendUsage(player);
         }
         return true;
@@ -127,6 +129,50 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         player.sendMessage(ChatColor.RED + "/mapimage create <url> [rowsxcols] [alias]");
         player.sendMessage(ChatColor.RED + "/mapimage local <filename> [rowsxcols] [alias]");
         player.sendMessage(ChatColor.RED + "/mapimage get <alias>");
+        player.sendMessage(ChatColor.RED + "/mapimage list [page]");
+    }
+
+    private void handleList(Player player, String[] args) {
+        if (args.length > 2) {
+            player.sendMessage(ChatColor.RED + "Usage: /mapimage list [page]");
+            return;
+        }
+        int page = 1;
+        if (args.length == 2) {
+            try {
+                page = Integer.parseInt(args[1]);
+            } catch (NumberFormatException e) {
+                page = 0;
+            }
+            if (page < 1) {
+                player.sendMessage(ChatColor.RED + "Invalid page '" + args[1] + "'.");
+                return;
+            }
+        }
+
+        ConfigurationSection images = data.getConfigurationSection("images");
+        List<String> aliases = images == null ? new ArrayList<>() : new ArrayList<>(images.getKeys(false));
+        if (aliases.isEmpty()) {
+            player.sendMessage(ChatColor.YELLOW + "There are no images.");
+            return;
+        }
+        aliases.sort(String.CASE_INSENSITIVE_ORDER);
+
+        int pages = (aliases.size() + LIST_PAGE_SIZE - 1) / LIST_PAGE_SIZE;
+        if (page > pages) {
+            player.sendMessage(ChatColor.RED + "Page " + page + " does not exist. There " + (pages == 1 ? "is 1 page." : "are " + pages + " pages."));
+            return;
+        }
+
+        player.sendMessage(ChatColor.GOLD + "Images (page " + page + "/" + pages + "):");
+        int end = Math.min(page * LIST_PAGE_SIZE, aliases.size());
+        for (int i = (page - 1) * LIST_PAGE_SIZE; i < end; i++) {
+            ImageEntry entry = readImage(aliases.get(i));
+            if (entry == null) continue;
+            String authorName = entry.author() == null ? null : Bukkit.getOfflinePlayer(entry.author()).getName();
+            player.sendMessage(ChatColor.YELLOW + entry.alias() + ChatColor.GRAY + " - " + entry.rows() + "x" + entry.cols()
+                    + " - " + (authorName == null ? "unknown" : authorName));
+        }
     }
 
     private void handleCreate(Player player, String[] args, String source) {
