@@ -10,7 +10,7 @@ By default, the server downloads every image again on each startup, so it needs 
     - `alias` is the name the image is stored under. If left out, it is taken from the image name (with a `-2`, `-3`, ... suffix if that name is taken). Allowed characters are letters, digits, `_` and `-`. Aliases are always lowercase.
 - `/mapimage get <alias>` gives you the maps of an existing image.
 - `/mapimage list [page]` lists all images by alias.
-- `/mapimage delete <alias>` deletes an image you created; OPs can delete any image. Its existing maps go blank.
+- `/mapimage delete <alias>` deletes an image you created; players with `mapimage.delete.others` can delete any image.
 
 Images are stored in `images.json` in the plugin's data folder. Maps created by version <=2.0 (stored in `config.yml`) are migrated automatically on the first start.
 
@@ -47,7 +47,7 @@ Requires JDK 17 (or newer). The plugin can be built using maven:
 mvn clean package
 ```
 
-The plugin targets Java 17 to support Minecraft 1.20.x.
+The plugin targets Java 17 to support Minecraft 1.20.x. Tested up to Minecraft 26.3.
 
 ## Questions
 Add me on Discord, 'tommustbe12', and tell me what you're confused on. Thanks!
