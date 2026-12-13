@@ -319,7 +319,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                     original = loadImageUrl(input);
                 }
                 if (original == null) {
-                    player.sendMessage(ChatColor.RED + "Failed to load image.");
+                    player.sendMessage(ChatColor.RED + "The file is not a readable image.");
                     getLogger().warning("Could not load " + location + " for new image '" + finalAlias + "': not a readable image.");
                     pendingAliases.remove(finalAlias);
                     return;
@@ -332,7 +332,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 player.sendMessage(ChatColor.GREEN + "Queued map image creation: " + finalRows + "x" + finalCols);
             } catch (Exception e) {
                 pendingAliases.remove(finalAlias);
-                player.sendMessage(ChatColor.RED + "Error loading image: " + e.getMessage());
+                player.sendMessage(ChatColor.RED + (e instanceof ImageLoadException ? e.getMessage() : "The file is not a readable image."));
                 getLogger().log(Level.WARNING, "Error processing image: " + input, e);
             }
         });
@@ -491,29 +491,35 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
     private BufferedImage loadImageFile(File file) throws IOException {
         if (maxSourceMegabytes > 0 && file.length() > maxSourceMegabytes * 1024L * 1024L) {
-            throw new IOException("The image is larger than " + maxSourceMegabytes + " MB.");
+            throw new ImageLoadException("The image is larger than the " + maxSourceMegabytes + " MB limit.");
         }
         return decodeImage(Files.readAllBytes(file.toPath()));
     }
 
     private BufferedImage loadImageUrl(String url) throws IOException {
-        URLConnection connection = new URL(url).openConnection();
-        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        connection.setReadTimeout(READ_TIMEOUT_MS);
-        try (InputStream in = connection.getInputStream()) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            long total = 0;
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                total += read;
-                if (maxSourceMegabytes > 0 && total > maxSourceMegabytes * 1024L * 1024L) {
-                    throw new IOException("The image is larger than " + maxSourceMegabytes + " MB.");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            URLConnection connection = new URL(url).openConnection();
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            try (InputStream in = connection.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                long total = 0;
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    total += read;
+                    if (maxSourceMegabytes > 0 && total > maxSourceMegabytes * 1024L * 1024L) {
+                        throw new ImageLoadException("The image is larger than the " + maxSourceMegabytes + " MB limit.");
+                    }
+                    out.write(buffer, 0, read);
                 }
-                out.write(buffer, 0, read);
             }
-            return decodeImage(out.toByteArray());
+        } catch (ImageLoadException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new ImageLoadException("Failed to download the image.", e);
         }
+        return decodeImage(out.toByteArray());
     }
 
     private BufferedImage decodeImage(byte[] bytes) throws IOException {
@@ -526,8 +532,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
                 if (maxSourceDimensions[0] > 0 && (height > maxSourceDimensions[0] || width > maxSourceDimensions[1])) {
-                    throw new IOException("The image is " + height + "x" + width + " px, the maximum is "
-                            + maxSourceDimensions[0] + "x" + maxSourceDimensions[1] + " px.");
+                    throw new ImageLoadException("The image is " + height + "x" + width + " px, larger than the "
+                            + maxSourceDimensions[0] + "x" + maxSourceDimensions[1] + " px limit.");
                 }
                 return reader.read(0);
             } finally {
@@ -794,6 +800,16 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         meta.setMapView(view);
         mapItem.setItemMeta(meta);
         return mapItem;
+    }
+
+    private static class ImageLoadException extends IOException {
+        ImageLoadException(String message) {
+            super(message);
+        }
+
+        ImageLoadException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private record ImageEntry(String alias, String source, String location, int rows, int cols,
