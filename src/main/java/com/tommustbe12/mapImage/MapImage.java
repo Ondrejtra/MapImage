@@ -62,6 +62,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private int[] maxSize;
     private int[] maxSourceDimensions;
     private int maxSourceMegabytes;
+    private long dataVersion;
+    private long writtenDataVersion;
 
     private static final int TILE_SIZE = 128;
     private static final int MAPS_PER_TICK = 2;
@@ -112,6 +114,11 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }, 1L, 1L);
 
         restoreImages();
+    }
+
+    @Override
+    public void onDisable() {
+        if (data != null) saveDataNow();
     }
 
     @Override
@@ -559,20 +566,24 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         g.dispose();
         original.flush();
 
+        int[] argb = scaled.getRGB(0, 0, fullW, fullH, null, 0, fullW);
+        scaled.flush();
+
         byte[][] tiles = new byte[rows * cols][];
         for (int tileY = 0; tileY < rows; tileY++) {
             for (int tileX = 0; tileX < cols; tileX++) {
                 byte[] pixels = new byte[TILE_SIZE * TILE_SIZE];
                 for (int y = 0; y < TILE_SIZE; y++) {
+                    int row = (tileY * TILE_SIZE + y) * fullW + tileX * TILE_SIZE;
                     for (int x = 0; x < TILE_SIZE; x++) {
-                        java.awt.Color c = new java.awt.Color(scaled.getRGB(tileX * TILE_SIZE + x, tileY * TILE_SIZE + y), true);
-                        pixels[y * TILE_SIZE + x] = org.bukkit.map.MapPalette.matchColor(c);
+                        int pixel = argb[row + x];
+                        pixels[y * TILE_SIZE + x] = (pixel >>> 24) < 128 ? 0
+                                : org.bukkit.map.MapPalette.matchColor(new java.awt.Color(pixel));
                     }
                 }
                 tiles[tileY * cols + tileX] = pixels;
             }
         }
-        scaled.flush();
         return tiles;
     }
 
@@ -652,7 +663,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             }
         }
 
-        if (!saveData()) {
+        if (!saveDataNow()) {
             getLogger().severe("Could not save images.yml; legacy maps stay in config.yml.");
             return;
         }
@@ -688,9 +699,22 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         section.set("maps", entry.mapIds());
     }
 
-    private boolean saveData() {
+    private void saveData() {
+        String yaml = data.saveToString();
+        long version = ++dataVersion;
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> writeData(yaml, version));
+    }
+
+    private boolean saveDataNow() {
+        return writeData(data.saveToString(), ++dataVersion);
+    }
+
+    private synchronized boolean writeData(String yaml, long version) {
+        if (version <= writtenDataVersion) return true;
         try {
-            data.save(dataFile);
+            dataFile.getParentFile().mkdirs();
+            Files.writeString(dataFile.toPath(), yaml);
+            writtenDataVersion = version;
             return true;
         } catch (IOException e) {
             getLogger().log(Level.SEVERE, "Failed to save " + dataFile.getName(), e);
