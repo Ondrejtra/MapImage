@@ -12,8 +12,10 @@ A useful plugin for utility/moderation purposes that allows you to create a map 
 
 Images are stored in `images.yml` in the plugin's data folder. Maps created by version <2.0 (stored in `config.yml`) are moved there automatically on the first start.
 
-## Perms
-`mapimage.use` is default to op, and corresponds to the /mapimage command. Using luckperms or another permissions updater you can change this, or just change the default in the source code and build.
+## Config
+- `allow-everyone` (default `false`)
+    - if `false` players need the `mapimage.use` permission, which is default to OPs. A permission plugin is required for finer control.
+    - if `true` everyone can use the plugin (players can only delete images they created, OPs can delete all images).
 
 ## Questions
 Add me on Discord, 'tommustbe12', and tell me what you're confused on. Thanks!

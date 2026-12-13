@@ -68,6 +68,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         this.getCommand("mapimage").setExecutor(this);
         saveDefaultConfig();
         config = getConfig();
+        config.options().copyDefaults(true);
+        saveConfig();
 
         dataFile = new File(getDataFolder(), "images.yml");
         data = YamlConfiguration.loadConfiguration(dataFile);
@@ -104,7 +106,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             return true;
         }
 
-        if (!player.isOp() && !player.hasPermission("mapimage.use")) {
+        if (!config.getBoolean("allow-everyone") && !player.isOp() && !player.hasPermission("mapimage.use")) {
             player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
             return true;
         }

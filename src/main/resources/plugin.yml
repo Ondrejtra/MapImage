@@ -6,8 +6,6 @@ commands:
   mapimage:
     description: Turns an image URL into a Minecraft map
     usage: /mapimage <create|local|get|list|delete> ...
-    permission: mapimage.use
-    permission-message: You don't have permission to use this command.
 permissions:
   mapimage.use:
     description: Allows use of /mapimage
