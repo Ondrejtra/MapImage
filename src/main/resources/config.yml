@@ -1,1 +1,2 @@
 allow-everyone: false
+refetch-on-startup: true

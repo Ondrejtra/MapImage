@@ -1,11 +1,13 @@
 # MapImage
-A useful plugin for utility/moderation purposes that allows you to create a map corresponding to any image URL. Server needs internet on each startup for this to work, and needs to be able to access the image URL every time it starts.
+A useful plugin for utility/moderation purposes that allows you to create maps from any image URL or image file.
+
+By default, the server downloads every image again on each startup, so it needs internet access and the image URLs must stay reachable, however, this can be configured.
 
 ## Usage
 - `/mapimage create <url> [size] [alias]` downloads the image from the URL, turns it into maps and gives them to you. Include https://, or it will not work.
 - `/mapimage local <filename> [size] [alias]` does the same with an image file placed in the plugin's data folder.
     - `size` is in HxW format, so 2x4 would generate a map matrix 2 high and 4 wide in maps (default 1x1). The maps start from top left and go left to right on each row until bottom right.
-    - `alias` is the name the image is stored under. If left out, it is taken from the image name (with a `-2`, `-3`, ... suffix if that name is taken). Allowed characters are letters, digits, `_` and `-`.
+    - `alias` is the name the image is stored under. If left out, it is taken from the image name (with a `-2`, `-3`, ... suffix if that name is taken). Allowed characters are letters, digits, `_` and `-`. Aliases are always lowercase.
 - `/mapimage get <alias>` gives you the maps of an existing image.
 - `/mapimage list [page]` lists all images by alias.
 - `/mapimage delete <alias>` deletes an image you created; OPs can delete any image. Its existing maps go blank.
@@ -16,6 +18,9 @@ Images are stored in `images.yml` in the plugin's data folder. Maps created by v
 - `allow-everyone` (default `false`)
     - if `false` players need the `mapimage.use` permission, which is default to OPs. A permission plugin is required for finer control.
     - if `true` everyone can use the plugin (players can only delete images they created, OPs can delete all images).
+- `refetch-on-startup` (default `true`)
+    - if `true` every image is downloaded (or re-read from its file) again on each start.
+    - if `false` images never update, they are rendered from the pixel cache in `cache/<alias>.imap.bin` and downloaded only when if that cache is missing.
 
 ## Questions
 Add me on Discord, 'tommustbe12', and tell me what you're confused on. Thanks!

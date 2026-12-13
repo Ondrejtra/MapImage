@@ -24,14 +24,17 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -141,7 +144,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             player.sendMessage(ChatColor.RED + "Usage: /mapimage delete <alias>");
             return;
         }
-        ImageEntry entry = readImage(args[1]);
+        ImageEntry entry = readImage(args[1].toLowerCase(Locale.ROOT));
         if (entry == null) {
             player.sendMessage(ChatColor.RED + "No image with alias '" + args[1] + "'.");
             return;
@@ -159,6 +162,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
         data.set("deleted-maps", deletedMaps);
         data.set("images." + entry.alias(), null);
+        cacheFile(entry.alias()).delete();
         saveData();
         player.sendMessage(ChatColor.GREEN + "Deleted image '" + entry.alias() + "'.");
     }
@@ -241,7 +245,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
         String alias;
         if (args.length >= 4) {
-            alias = args[3];
+            alias = args[3].toLowerCase(Locale.ROOT);
             if (!ALIAS_PATTERN.matcher(alias).matches()) {
                 player.sendMessage(ChatColor.RED + "Invalid alias. Use only letters, digits, _ and -.");
                 return;
@@ -287,6 +291,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 }
 
                 byte[][] tiles = sliceTiles(original, finalRows, finalCols);
+                writeCache(finalAlias, tiles);
                 queueMapCreation(player, new ImageEntry(finalAlias, source, location,
                         finalRows, finalCols, null, author), tiles);
                 player.sendMessage(ChatColor.GREEN + "Queued map image creation: " + finalRows + "x" + finalCols);
@@ -336,7 +341,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             player.sendMessage(ChatColor.RED + "Usage: /mapimage get <alias>");
             return;
         }
-        ImageEntry entry = readImage(args[1]);
+        ImageEntry entry = readImage(args[1].toLowerCase(Locale.ROOT));
         if (entry == null) {
             player.sendMessage(ChatColor.RED + "No image with alias '" + args[1] + "'.");
             return;
@@ -364,15 +369,29 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             if (entry != null) entries.add(entry);
         }
 
+        boolean refetch = config.getBoolean("refetch-on-startup");
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             for (ImageEntry entry : entries) {
                 try {
-                    BufferedImage original = loadImage(entry);
-                    if (original == null) {
+                    byte[][] tiles = refetch ? null : readCache(entry);
+                    if (tiles == null) {
+                        BufferedImage original = null;
+                        try {
+                            original = loadImage(entry);
+                        } catch (IOException e) {
+                            getLogger().log(Level.WARNING, "Failed to load " + entry.location(), e);
+                        }
+                        if (original != null) {
+                            tiles = sliceTiles(original, entry.rows(), entry.cols());
+                            writeCache(entry.alias(), tiles);
+                        } else if (refetch) {
+                            tiles = readCache(entry);
+                        }
+                    }
+                    if (tiles == null) {
                         getLogger().warning("Cannot re-render image '" + entry.alias() + "': failed to load " + entry.location());
                         continue;
                     }
-                    byte[][] tiles = sliceTiles(original, entry.rows(), entry.cols());
                     for (int i = 0; i < tiles.length && i < entry.mapIds().size(); i++) {
                         int mapId = entry.mapIds().get(i);
                         if (mapId < 0) continue;
@@ -384,6 +403,38 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 }
             }
         });
+    }
+
+    private File cacheFile(String alias) {
+        return new File(new File(getDataFolder(), "cache"), alias + ".imap.bin");
+    }
+
+    private void writeCache(String alias, byte[][] tiles) {
+        File file = cacheFile(alias);
+        file.getParentFile().mkdirs();
+        try (OutputStream out = Files.newOutputStream(file.toPath())) {
+            for (byte[] tile : tiles) out.write(tile);
+        } catch (IOException e) {
+            getLogger().log(Level.WARNING, "Failed to write cache for image '" + alias + "'", e);
+        }
+    }
+
+    private byte[][] readCache(ImageEntry entry) {
+        File file = cacheFile(entry.alias());
+        int tileBytes = TILE_SIZE * TILE_SIZE;
+        int count = entry.rows() * entry.cols();
+        if (!file.isFile() || file.length() != (long) count * tileBytes) return null;
+        try {
+            byte[] all = Files.readAllBytes(file.toPath());
+            byte[][] tiles = new byte[count][];
+            for (int i = 0; i < count; i++) {
+                tiles[i] = Arrays.copyOfRange(all, i * tileBytes, (i + 1) * tileBytes);
+            }
+            return tiles;
+        } catch (IOException e) {
+            getLogger().log(Level.WARNING, "Failed to read cache for image '" + entry.alias() + "'", e);
+            return null;
+        }
     }
 
     private BufferedImage loadImage(ImageEntry entry) throws IOException {
@@ -570,7 +621,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         name = name.substring(name.lastIndexOf('/') + 1);
         int dot = name.lastIndexOf('.');
         if (dot > 0) name = name.substring(0, dot);
-        name = name.replaceAll("[^A-Za-z0-9_-]", "");
+        name = name.replaceAll("[^A-Za-z0-9_-]", "").toLowerCase(Locale.ROOT);
         return name.isEmpty() ? UUID.randomUUID().toString() : name;
     }
 
