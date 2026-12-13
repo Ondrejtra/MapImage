@@ -84,6 +84,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private static final int READ_TIMEOUT_MS = 10000;
     private static final int SIZE_SUGGESTION_LIMIT = 4;
     private static final int LOCAL_SUGGESTION_DEPTH = 4;
+    private static final int DELETED_MAPS_WARNING = 500;
 
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
@@ -549,7 +550,13 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private void restoreImages() {
-        for (int mapId : data.getIntegerList("deleted-maps")) {
+        List<Integer> deletedMaps = data.getIntegerList("deleted-maps");
+        if (deletedMaps.size() > DELETED_MAPS_WARNING) {
+            getLogger().warning(deletedMaps.size() + " deleted maps are kept blank, which delays rendering images on startup. "
+                    + "To prune them, stop the server and remove entries from 'deleted-maps' in images.yml; "
+                    + "removed maps that still exist in the world may show their old map contents instead of staying blank.");
+        }
+        for (int mapId : deletedMaps) {
             mapQueue.add(() -> blankMap(mapId));
         }
 
