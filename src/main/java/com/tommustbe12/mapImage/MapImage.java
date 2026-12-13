@@ -58,7 +58,6 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private File dataFile;
     private YamlConfiguration data;
     private final Queue<Runnable> mapQueue = new ConcurrentLinkedQueue<>();
-    private final Map<Integer, MapData> pendingMaps = new ConcurrentHashMap<>();
     private final Set<String> pendingAliases = ConcurrentHashMap.newKeySet();
     private int[] maxSize;
     private int[] maxSourceDimensions;
@@ -826,22 +825,6 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                     canvas.setPixel(x, y, pixels[y * TILE_SIZE + x]);
                 }
             }
-        }
-    }
-
-    private static class MapData {
-        final String url;
-        final int row;
-        final int col;
-        final int totalRows;
-        final int totalCols;
-
-        MapData(String url, int row, int col, int totalRows, int totalCols) {
-            this.url = url;
-            this.row = row;
-            this.col = col;
-            this.totalRows = totalRows;
-            this.totalCols = totalCols;
         }
     }
 }
