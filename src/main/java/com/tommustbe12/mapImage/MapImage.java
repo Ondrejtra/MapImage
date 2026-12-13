@@ -21,12 +21,12 @@ import org.bukkit.plugin.java.JavaPlugin;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -68,6 +68,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private static final int LIST_PAGE_SIZE = 10;
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 10000;
+    private static final int RESTORE_THREADS = 4;
 
     private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
@@ -405,38 +406,47 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
 
         boolean refetch = config.getBoolean("refetch-on-startup");
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            for (ImageEntry entry : entries) {
+        Queue<ImageEntry> pending = new ConcurrentLinkedQueue<>(entries);
+        int workers = Math.min(RESTORE_THREADS, entries.size());
+        for (int i = 0; i < workers; i++) {
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                ImageEntry entry;
+                while ((entry = pending.poll()) != null) {
+                    restoreImage(entry, refetch);
+                }
+            });
+        }
+    }
+
+    private void restoreImage(ImageEntry entry, boolean refetch) {
+        try {
+            byte[][] tiles = refetch ? null : readCache(entry);
+            boolean loaded = false;
+            if (tiles == null) {
+                BufferedImage original = null;
+                IOException error = null;
                 try {
-                    byte[][] tiles = refetch ? null : readCache(entry);
-                    boolean loaded = false;
-                    if (tiles == null) {
-                        BufferedImage original = null;
-                        IOException error = null;
-                        try {
-                            original = loadImage(entry);
-                        } catch (IOException e) {
-                            error = e;
-                        }
-                        if (original != null) {
-                            tiles = sliceTiles(original, entry.rows(), entry.cols());
-                            loaded = true;
-                        } else {
-                            if (refetch) tiles = readCache(entry);
-                            getLogger().log(Level.WARNING, "Could not load " + entry.location() + " for image '" + entry.alias() + "'"
-                                    + (error == null ? " (file not found or not a readable image)" : "")
-                                    + (tiles != null ? ", using cached pixels." : ", its maps stay blank."), error);
-                        }
-                    }
-                    if (tiles == null) continue;
-                    byte[][] restoredTiles = tiles;
-                    boolean updateCache = loaded;
-                    mapQueue.add(() -> applyRestoredImage(entry, restoredTiles, updateCache));
-                } catch (Exception e) {
-                    getLogger().log(Level.WARNING, "Failed to re-render image '" + entry.alias() + "'", e);
+                    original = loadImage(entry);
+                } catch (IOException e) {
+                    error = e;
+                }
+                if (original != null) {
+                    tiles = sliceTiles(original, entry.rows(), entry.cols());
+                    loaded = true;
+                } else {
+                    if (refetch) tiles = readCache(entry);
+                    getLogger().log(Level.WARNING, "Could not load " + entry.location() + " for image '" + entry.alias() + "'"
+                            + (error == null ? " (file not found or not a readable image)" : "")
+                            + (tiles != null ? ", using cached pixels." : ", its maps stay blank."), error);
                 }
             }
-        });
+            if (tiles == null) return;
+            byte[][] restoredTiles = tiles;
+            boolean updateCache = loaded;
+            mapQueue.add(() -> applyRestoredImage(entry, restoredTiles, updateCache));
+        } catch (Exception e) {
+            getLogger().log(Level.WARNING, "Failed to re-render image '" + entry.alias() + "'", e);
+        }
     }
 
     private void applyRestoredImage(ImageEntry entry, byte[][] tiles, boolean updateCache) {
@@ -493,52 +503,49 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         if (maxSourceMegabytes > 0 && file.length() > maxSourceMegabytes * 1024L * 1024L) {
             throw new ImageLoadException("The image is larger than the " + maxSourceMegabytes + " MB limit.");
         }
-        return decodeImage(Files.readAllBytes(file.toPath()));
+        try (ImageInputStream input = ImageIO.createImageInputStream(file)) {
+            return decodeImage(input);
+        }
     }
 
     private BufferedImage loadImageUrl(String url) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        InputStream source;
+        long expectedBytes;
         try {
             URLConnection connection = new URL(url).openConnection();
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
-            try (InputStream in = connection.getInputStream()) {
-                byte[] buffer = new byte[8192];
-                long total = 0;
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    total += read;
-                    if (maxSourceMegabytes > 0 && total > maxSourceMegabytes * 1024L * 1024L) {
-                        throw new ImageLoadException("The image is larger than the " + maxSourceMegabytes + " MB limit.");
-                    }
-                    out.write(buffer, 0, read);
-                }
-            }
-        } catch (ImageLoadException e) {
-            throw e;
+            source = connection.getInputStream();
+            expectedBytes = connection.getContentLengthLong();
         } catch (IOException e) {
             throw new ImageLoadException("Failed to download the image.", e);
         }
-        return decodeImage(out.toByteArray());
+        DownloadStream download = new DownloadStream(source, expectedBytes, maxSourceMegabytes * 1024L * 1024L, maxSourceMegabytes);
+        try (download; ImageInputStream input = new MemoryCacheImageInputStream(download)) {
+            BufferedImage image = decodeImage(input);
+            if (download.failure != null) throw download.failure;
+            return image;
+        } catch (IOException e) {
+            if (download.failure != null) throw download.failure;
+            throw e;
+        }
     }
 
-    private BufferedImage decodeImage(byte[] bytes) throws IOException {
-        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
-            if (!readers.hasNext()) return null;
-            ImageReader reader = readers.next();
-            try {
-                reader.setInput(input, true, true);
-                int width = reader.getWidth(0);
-                int height = reader.getHeight(0);
-                if (maxSourceDimensions[0] > 0 && (height > maxSourceDimensions[0] || width > maxSourceDimensions[1])) {
-                    throw new ImageLoadException("The image is " + height + "x" + width + " px, larger than the "
-                            + maxSourceDimensions[0] + "x" + maxSourceDimensions[1] + " px limit.");
-                }
-                return reader.read(0);
-            } finally {
-                reader.dispose();
+    private BufferedImage decodeImage(ImageInputStream input) throws IOException {
+        Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+        if (!readers.hasNext()) return null;
+        ImageReader reader = readers.next();
+        try {
+            reader.setInput(input, true, true);
+            int width = reader.getWidth(0);
+            int height = reader.getHeight(0);
+            if (maxSourceDimensions[0] > 0 && (height > maxSourceDimensions[0] || width > maxSourceDimensions[1])) {
+                throw new ImageLoadException("The image is " + height + "x" + width + " px, larger than the "
+                        + maxSourceDimensions[0] + "x" + maxSourceDimensions[1] + " px limit.");
             }
+            return reader.read(0);
+        } finally {
+            reader.dispose();
         }
     }
 
@@ -800,6 +807,64 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         meta.setMapView(view);
         mapItem.setItemMeta(meta);
         return mapItem;
+    }
+
+    private static class DownloadStream extends FilterInputStream {
+        private final long expectedBytes;
+        private final long maxBytes;
+        private final int maxMegabytes;
+        private long total;
+        private ImageLoadException failure;
+
+        DownloadStream(InputStream in, long expectedBytes, long maxBytes, int maxMegabytes) {
+            super(in);
+            this.expectedBytes = expectedBytes;
+            this.maxBytes = maxBytes;
+            this.maxMegabytes = maxMegabytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] single = new byte[1];
+            int read = read(single, 0, 1);
+            return read == -1 ? -1 : single[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (failure != null) throw failure;
+            int read;
+            try {
+                read = super.read(buffer, offset, length);
+            } catch (IOException e) {
+                failure = new ImageLoadException("Failed to download the image.", e);
+                throw failure;
+            }
+            if (read == -1 && expectedBytes >= 0 && total < expectedBytes) {
+                failure = new ImageLoadException("Failed to download the image.");
+                throw failure;
+            }
+            if (read > 0) {
+                total += read;
+                if (maxBytes > 0 && total > maxBytes) {
+                    failure = new ImageLoadException("The image is larger than the " + maxMegabytes + " MB limit.");
+                    throw failure;
+                }
+            }
+            return read;
+        }
+
+        @Override
+        public long skip(long count) throws IOException {
+            byte[] buffer = new byte[(int) Math.min(count, 8192)];
+            long skipped = 0;
+            while (skipped < count) {
+                int read = read(buffer, 0, (int) Math.min(buffer.length, count - skipped));
+                if (read == -1) break;
+                skipped += read;
+            }
+            return skipped;
+        }
     }
 
     private static class ImageLoadException extends IOException {
