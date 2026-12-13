@@ -11,6 +11,8 @@ By default, the server downloads every image again on each startup, so it needs 
 - `/mapimage get <alias>` gives you the maps of an existing image.
 - `/mapimage list [page]` lists all images by alias.
 - `/mapimage delete <alias>` deletes an image you created; players with `mapimage.delete.others` can delete any image.
+- `/mapimage refresh <alias>` downloads (or re-reads) an image you created again and updates its maps; players with `mapimage.refresh.others` can refresh any image.
+- `/mapimage refresh-all` downloads (or re-reads) all images, requires `mapimage.refresh.others`.
 
 Images are stored in `images.json` in the plugin's data folder. Maps created by version <=2.0 (stored in `config.yml`) are migrated automatically on the first start.
 
@@ -18,14 +20,15 @@ Images are stored in `images.json` in the plugin's data folder. Maps created by 
 All permissions default to OPs. A permission plugin is required for finer control.
 - `mapimage.use`: grants `mapimage.get`, `mapimage.create` and `mapimage.local`.
 - `mapimage.get`: `get` and `list`.
-- `mapimage.create`: `create` and `delete` for your own images.
-- `mapimage.local`: `local` and `delete` for your own images.
+- `mapimage.create`: `create`, and `delete` and `refresh` for your own images.
+- `mapimage.local`: `local`, and `delete` and `refresh` for your own images.
 - `mapimage.delete.others`: `delete` for all images.
+- `mapimage.refresh.others`: `refresh` for all images, and `refresh-all`.
 
 ## Config
 - `allow-everyone` (default `false`)
     - if `false` players need the permissions listed above, which default to OPs.
-    - if `true` everyone can use `create`, `get`, `list` and delete their own images. `local` and deleting images of others still need their permissions.
+    - if `true` everyone can use `create`, `get`, `list`, and delete and refresh their own images. `local`, `refresh-all` and deleting or refreshing images of others still need their permissions.
 - `refetch-on-startup` (default `true`)
     - if `true` every image is downloaded (or re-read from its file) again on each start. Failed downloads are logged and stay on the cached version.
     - if `false` images never update, they are rendered from the pixel cache in `cache/<alias>.imap.bin` and downloaded only when that cache is missing.

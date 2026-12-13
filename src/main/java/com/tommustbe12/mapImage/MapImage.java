@@ -64,6 +64,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -185,8 +186,22 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 if (hasPermission(player, "mapimage.get", true)) handleList(player, args);
             }
             case "delete" -> {
-                if (canDeleteOwn(player) || player.hasPermission("mapimage.delete.others")) {
+                if (canManageOwn(player) || player.hasPermission("mapimage.delete.others")) {
                     handleDelete(player, args);
+                } else {
+                    player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
+                }
+            }
+            case "refresh" -> {
+                if (canManageOwn(player) || player.hasPermission("mapimage.refresh.others")) {
+                    handleRefresh(player, args);
+                } else {
+                    player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
+                }
+            }
+            case "refresh-all" -> {
+                if (player.hasPermission("mapimage.refresh.others")) {
+                    handleRefreshAll(player, args);
                 } else {
                     player.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
                 }
@@ -218,7 +233,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                 subcommands.add("get");
                 subcommands.add("list");
             }
-            if (canDeleteOwn(player) || player.hasPermission("mapimage.delete.others")) subcommands.add("delete");
+            if (canManageOwn(player) || player.hasPermission("mapimage.delete.others")) subcommands.add("delete");
+            if (canManageOwn(player) || player.hasPermission("mapimage.refresh.others")) subcommands.add("refresh");
+            if (player.hasPermission("mapimage.refresh.others")) subcommands.add("refresh-all");
             return StringUtil.copyPartialMatches(token, subcommands, new ArrayList<>());
         }
 
@@ -248,7 +265,12 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             case "delete" -> {
                 if (args.length != 2) break;
                 if (player.hasPermission("mapimage.delete.others")) options.addAll(imageAliases(null));
-                else if (canDeleteOwn(player)) options.addAll(imageAliases(player.getUniqueId()));
+                else if (canManageOwn(player)) options.addAll(imageAliases(player.getUniqueId()));
+            }
+            case "refresh" -> {
+                if (args.length != 2) break;
+                if (player.hasPermission("mapimage.refresh.others")) options.addAll(imageAliases(null));
+                else if (canManageOwn(player)) options.addAll(imageAliases(player.getUniqueId()));
             }
             default -> {
             }
@@ -294,7 +316,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
     }
 
-    private boolean canDeleteOwn(Player player) {
+    private boolean canManageOwn(Player player) {
         return config.getBoolean("allow-everyone") || player.hasPermission("mapimage.create") || player.hasPermission("mapimage.local");
     }
 
@@ -305,6 +327,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         player.sendMessage(ChatColor.RED + "/mapimage get <alias>");
         player.sendMessage(ChatColor.RED + "/mapimage list [page]");
         player.sendMessage(ChatColor.RED + "/mapimage delete <alias>");
+        player.sendMessage(ChatColor.RED + "/mapimage refresh <alias>");
+        player.sendMessage(ChatColor.RED + "/mapimage refresh-all");
     }
 
     private void handleDelete(Player player, String[] args) {
@@ -318,7 +342,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             return;
         }
         boolean own = player.getUniqueId().equals(entry.author());
-        if (!player.hasPermission("mapimage.delete.others") && !(own && canDeleteOwn(player))) {
+        if (!player.hasPermission("mapimage.delete.others") && !(own && canManageOwn(player))) {
             player.sendMessage(ChatColor.RED + (own ? "You don't have permission to use this command." : "You can only delete images you created."));
             return;
         }
@@ -584,6 +608,73 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
     }
 
+    private void handleRefresh(Player player, String[] args) {
+        if (args.length != 2) {
+            player.sendMessage(ChatColor.RED + "Usage: /mapimage refresh <alias>");
+            return;
+        }
+        ImageEntry entry = readImage(args[1].toLowerCase(Locale.ROOT));
+        if (entry == null) {
+            player.sendMessage(ChatColor.RED + "No image with alias '" + args[1] + "'.");
+            return;
+        }
+        boolean own = player.getUniqueId().equals(entry.author());
+        if (!player.hasPermission("mapimage.refresh.others") && !(own && canManageOwn(player))) {
+            player.sendMessage(ChatColor.RED + (own ? "You don't have permission to use this command." : "You can only refresh images you created."));
+            return;
+        }
+        refreshImages(player, List.of(entry));
+    }
+
+    private void handleRefreshAll(Player player, String[] args) {
+        if (args.length != 1) {
+            player.sendMessage(ChatColor.RED + "Usage: /mapimage refresh-all");
+            return;
+        }
+        if (images.isEmpty()) {
+            player.sendMessage(ChatColor.YELLOW + "There are no images.");
+            return;
+        }
+        player.sendMessage(ChatColor.YELLOW + "Refreshing " + images.size() + " images.");
+        refreshImages(player, new ArrayList<>(images.values()));
+    }
+
+    private void refreshImages(Player player, List<ImageEntry> entries) {
+        AtomicInteger remaining = new AtomicInteger(entries.size());
+        AtomicInteger refreshed = new AtomicInteger();
+        Runnable finish = () -> {
+            if (remaining.decrementAndGet() > 0 || entries.size() == 1) return;
+            player.sendMessage(ChatColor.GREEN + "Refreshed " + refreshed.get() + " of " + entries.size() + " images.");
+        };
+        for (ImageEntry entry : entries) {
+            LoadResult result = submitLoad(() -> {
+                try {
+                    BufferedImage original = loadImage(entry);
+                    if (original == null) throw new ImageLoadException("File not found or not a readable image.");
+                    byte[][] tiles = sliceTiles(original, entry.rows(), entry.cols());
+                    mapQueue.add(() -> {
+                        if (applyRestoredImage(entry, tiles, true)) {
+                            refreshed.incrementAndGet();
+                            if (entries.size() == 1) player.sendMessage(ChatColor.GREEN + "Refreshed image '" + entry.alias() + "'.");
+                        } else if (entries.size() == 1) {
+                            player.sendMessage(ChatColor.RED + "Image '" + entry.alias() + "' was deleted or replaced while refreshing.");
+                        }
+                        finish.run();
+                    });
+                } catch (Exception e) {
+                    getLogger().log(Level.WARNING, "Could not refresh image '" + entry.alias() + "' from " + entry.location()
+                            + ", its maps keep their current pixels.", e);
+                    player.sendMessage(ChatColor.RED + "Could not refresh image '" + entry.alias() + "': "
+                            + (e instanceof ImageLoadException ? e.getMessage() : "The file is not a readable image."));
+                    finish.run();
+                }
+            }, false);
+            if (result == LoadResult.QUEUED && entries.size() == 1) {
+                player.sendMessage(ChatColor.YELLOW + "The server is busy, your refresh is queued.");
+            }
+        }
+    }
+
     private void restoreImage(ImageEntry entry, boolean refetch) {
         try {
             byte[][] tiles = refetch ? null : readCache(entry);
@@ -615,14 +706,15 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
     }
 
-    private void applyRestoredImage(ImageEntry entry, byte[][] tiles, boolean updateCache) {
+    private boolean applyRestoredImage(ImageEntry entry, byte[][] tiles, boolean updateCache) {
         ImageEntry current = readImage(entry.alias());
-        if (current == null || !current.mapIds().equals(entry.mapIds())) return;
+        if (current == null || !current.mapIds().equals(entry.mapIds())) return false;
         if (updateCache) writeCache(entry.alias(), tiles);
         for (int i = 0; i < tiles.length && i < entry.mapIds().size(); i++) {
             int mapId = entry.mapIds().get(i);
             if (mapId >= 0) applyRendererToExistingMap(mapId, tiles[i]);
         }
+        return true;
     }
 
     private File cacheFile(String alias) {

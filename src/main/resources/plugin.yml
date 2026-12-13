@@ -5,7 +5,7 @@ api-version: '1.20'
 commands:
   mapimage:
     description: Creates and manages maps made from images
-    usage: /mapimage <create|local|get|list|delete> ...
+    usage: /mapimage <create|local|get|list|delete|refresh|refresh-all> ...
 permissions:
   mapimage.use:
     description: Grants mapimage.get, mapimage.create and mapimage.local
@@ -25,4 +25,7 @@ permissions:
     default: op
   mapimage.delete.others:
     description: Allows deleting images created by other players
+    default: op
+  mapimage.refresh.others:
+    description: Allows refreshing images created by other players and /mapimage refresh-all
     default: op
