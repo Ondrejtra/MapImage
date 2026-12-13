@@ -18,9 +18,13 @@ import org.bukkit.map.MapRenderer;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.Graphics2D;
-import java.awt.Image;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -53,9 +58,11 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private final Queue<Runnable> mapQueue = new ConcurrentLinkedQueue<>();
     private final Map<Integer, MapData> pendingMaps = new ConcurrentHashMap<>();
     private final Set<String> pendingAliases = ConcurrentHashMap.newKeySet();
+    private int[] maxSize;
+    private int[] maxSourceDimensions;
+    private int maxSourceMegabytes;
 
     private static final int TILE_SIZE = 128;
-    private static final int MAX_DIMENSION = 512;
     private static final int MAPS_PER_TICK = 2;
     private static final int LIST_PAGE_SIZE = 10;
 
@@ -73,6 +80,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         config = getConfig();
         config.options().copyDefaults(true);
         saveConfig();
+        maxSize = readLimit("max-size");
+        maxSourceDimensions = readLimit("max-source-dimensions");
+        maxSourceMegabytes = readMegabytes("max-source-size");
 
         dataFile = new File(getDataFolder(), "images.yml");
         data = YamlConfiguration.loadConfiguration(dataFile);
@@ -242,6 +252,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             rows = size[0];
             cols = size[1];
         }
+        if (maxSize[0] > 0 && (rows > maxSize[0] || cols > maxSize[1])) {
+            player.sendMessage(ChatColor.RED + "The maximum size is " + maxSize[0] + "x" + maxSize[1] + ".");
+            return;
+        }
 
         String alias;
         if (args.length >= 4) {
@@ -277,12 +291,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                         return;
                     }
                     location = imageFile.getName();
-                    original = ImageIO.read(imageFile);
+                    original = loadImageFile(imageFile);
                 } else {
                     location = input;
-                    try (InputStream in = new URL(input).openStream()) {
-                        original = ImageIO.read(in);
-                    }
+                    original = loadImageUrl(input);
                 }
                 if (original == null) {
                     player.sendMessage(ChatColor.RED + "Failed to load image.");
@@ -440,10 +452,52 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     private BufferedImage loadImage(ImageEntry entry) throws IOException {
         if ("local".equals(entry.source())) {
             File imageFile = resolveLocalFile(entry.location());
-            return imageFile == null ? null : ImageIO.read(imageFile);
+            return imageFile == null ? null : loadImageFile(imageFile);
         }
-        try (InputStream in = new URL(entry.location()).openStream()) {
-            return ImageIO.read(in);
+        return loadImageUrl(entry.location());
+    }
+
+    private BufferedImage loadImageFile(File file) throws IOException {
+        if (maxSourceMegabytes > 0 && file.length() > maxSourceMegabytes * 1024L * 1024L) {
+            throw new IOException("The image is larger than " + maxSourceMegabytes + " MB.");
+        }
+        return decodeImage(Files.readAllBytes(file.toPath()));
+    }
+
+    private BufferedImage loadImageUrl(String url) throws IOException {
+        try (InputStream in = new URL(url).openStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (maxSourceMegabytes > 0 && total > maxSourceMegabytes * 1024L * 1024L) {
+                    throw new IOException("The image is larger than " + maxSourceMegabytes + " MB.");
+                }
+                out.write(buffer, 0, read);
+            }
+            return decodeImage(out.toByteArray());
+        }
+    }
+
+    private BufferedImage decodeImage(byte[] bytes) throws IOException {
+        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) return null;
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (maxSourceDimensions[0] > 0 && (height > maxSourceDimensions[0] || width > maxSourceDimensions[1])) {
+                    throw new IOException("The image is " + height + "x" + width + " px, the maximum is "
+                            + maxSourceDimensions[0] + "x" + maxSourceDimensions[1] + " px.");
+                }
+                return reader.read(0);
+            } finally {
+                reader.dispose();
+            }
         }
     }
 
@@ -452,8 +506,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         int fullH = rows * TILE_SIZE;
         BufferedImage scaled = new BufferedImage(fullW, fullH, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = scaled.createGraphics();
-        Image tmp = original.getScaledInstance(fullW, fullH, Image.SCALE_SMOOTH);
-        g.drawImage(tmp, 0, 0, null);
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g.drawImage(original, 0, 0, fullW, fullH, null);
         g.dispose();
         original.flush();
 
@@ -625,6 +679,29 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         return name.isEmpty() ? UUID.randomUUID().toString() : name;
     }
 
+    private int[] readLimit(String key) {
+        String value = config.getString(key, "");
+        Matcher m = SIZE_PATTERN.matcher(value);
+        if (m.matches()) {
+            try {
+                int first = Integer.parseInt(m.group(1));
+                int second = Integer.parseInt(m.group(2));
+                if ((first == 0) == (second == 0)) return new int[]{first, second};
+            } catch (NumberFormatException ignored) {}
+        }
+        String fallback = config.getDefaults().getString(key);
+        getLogger().warning("Invalid " + key + " '" + value + "' in config.yml, using " + fallback + ".");
+        String[] parts = fallback.split("x");
+        return new int[]{Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
+    }
+
+    private int readMegabytes(String key) {
+        if (config.isInt(key) && config.getInt(key) >= 0) return config.getInt(key);
+        int fallback = config.getDefaults().getInt(key);
+        getLogger().warning("Invalid " + key + " '" + config.get(key) + "' in config.yml, using " + fallback + ".");
+        return fallback;
+    }
+
     private static int[] parseSize(String value) {
         Matcher m = SIZE_PATTERN.matcher(value);
         if (!m.matches()) return null;
@@ -687,7 +764,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         private final byte[] pixels;
 
         public PersistentRenderer(byte[] pixels) {
-            super(true);
+            super(false);
             this.pixels = pixels;
         }
 

@@ -21,6 +21,12 @@ Images are stored in `images.yml` in the plugin's data folder. Maps created by v
 - `refetch-on-startup` (default `true`)
     - if `true` every image is downloaded (or re-read from its file) again on each start.
     - if `false` images never update, they are rendered from the pixel cache in `cache/<alias>.imap.bin` and downloaded only when if that cache is missing.
+- `max-size` (default `4x4`)
+    - the largest map matrix `create` and `local` accept, in the same HxW format as `size`. Applies to OPs too. `0x0` disables the limit.
+- `max-source-dimensions` (default `4096x4096`)
+    - the largest source image accepted, in pixels, HxW. `0x0` disables the limit.
+- `max-source-size` (default `25`)
+    - the largest source image accepted, in MB. `0` disables the limit.
 
 ## Questions
 Add me on Discord, 'tommustbe12', and tell me what you're confused on. Thanks!
