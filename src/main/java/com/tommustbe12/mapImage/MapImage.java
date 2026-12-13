@@ -5,6 +5,7 @@ import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -21,25 +22,41 @@ import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.image.BufferedImage;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.logging.Level;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MapImage extends JavaPlugin implements CommandExecutor {
 
     private FileConfiguration config;
+    private File dataFile;
+    private YamlConfiguration data;
     private final Queue<Runnable> mapQueue = new ConcurrentLinkedQueue<>();
     private final Map<Integer, MapData> pendingMaps = new ConcurrentHashMap<>();
+    private final Set<String> pendingAliases = ConcurrentHashMap.newKeySet();
 
     private static final int TILE_SIZE = 128;
     private static final int MAX_DIMENSION = 512;
     private static final int MAPS_PER_TICK = 2;
+
+    private static final Pattern ALIAS_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
+    private static final Pattern SIZE_PATTERN = Pattern.compile("(\\d+)x(\\d+)");
 
     private static final List<String> IMAGE_EXTENSIONS = Arrays.asList(
             ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"
@@ -50,6 +67,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         this.getCommand("mapimage").setExecutor(this);
         saveDefaultConfig();
         config = getConfig();
+
+        dataFile = new File(getDataFolder(), "images.yml");
+        data = YamlConfiguration.loadConfiguration(dataFile);
+        migrateLegacyMaps();
 
         Bukkit.getScheduler().runTaskTimer(this, () -> {
             try {
@@ -67,40 +88,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             }
         }, 1L, 1L);
 
-        if (config.isConfigurationSection("maps")) {
-            ConfigurationSection section = config.getConfigurationSection("maps");
-            if (section != null) {
-                for (String key : section.getKeys(false)) {
-                    try {
-                        int mapId = Integer.parseInt(key);
-                        ConfigurationSection entry = section.getConfigurationSection(key);
-                        if (entry == null) continue;
-
-                        String source = entry.getString("source", "url");
-                        int row = entry.getInt("row");
-                        int col = entry.getInt("col");
-                        int totalRows = entry.getInt("totalRows", 1);
-                        int totalCols = entry.getInt("totalCols", 1);
-
-                        if ("local".equals(source)) {
-                            String fileName = entry.getString("file");
-                            if (fileName != null) {
-                                int finalMapId = mapId;
-                                mapQueue.add(() -> reRenderMapFromFile(finalMapId, fileName, row, col, totalRows, totalCols));
-                            }
-                        } else {
-                            String url = entry.getString("url");
-                            if (url != null) {
-                                int finalMapId = mapId;
-                                mapQueue.add(() -> reRenderMapAsync(finalMapId, url, row, col, totalRows, totalCols));
-                            }
-                        }
-
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-            }
-        }
+        restoreImages();
     }
 
     @Override
@@ -121,70 +109,207 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         }
 
         if (args.length < 1) {
-            player.sendMessage(ChatColor.RED + "Usage: /mapimage <image-url-or-filename> [rowsxcols]");
+            sendUsage(player);
             return true;
         }
 
-        String input = args[0];
-        int rows = 1, cols = 1;
-        if (args.length >= 2 && args[1].matches("\\d+x\\d+")) {
-            String[] parts = args[1].split("x");
-            rows = Integer.parseInt(parts[0]);
-            cols = Integer.parseInt(parts[1]);
+        switch (args[0].toLowerCase()) {
+            case "create" -> handleCreate(player, args, "url");
+            case "local" -> handleCreate(player, args, "local");
+            case "get" -> handleGet(player, args);
+            default -> sendUsage(player);
         }
-
-        final int finalRows = rows;
-        final int finalCols = cols;
-
-        boolean isUrl = input.startsWith("http://") || input.startsWith("https://");
-
-        if (isUrl) {
-            final String imageUrl = input;
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                try (InputStream in = new URL(imageUrl).openStream()) {
-                    BufferedImage original = ImageIO.read(in);
-                    if (original == null) {
-                        player.sendMessage(ChatColor.RED + "Failed to load image from URL.");
-                        return;
-                    }
-                    processAndQueueTiles(original, imageUrl, "url", null, finalRows, finalCols, player);
-                } catch (Exception e) {
-                    player.sendMessage(ChatColor.RED + "Error loading image: " + e.getMessage());
-                    getLogger().log(Level.WARNING, "Error processing image URL: " + imageUrl, e);
-                }
-            });
-
-        } else {
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-                File imageFile = resolveLocalFile(input);
-                if (imageFile == null) {
-                    player.sendMessage(ChatColor.RED + "Could not find image file '" + input + "' in the plugin data folder.");
-                    player.sendMessage(ChatColor.YELLOW + "Supported formats: .png .jpg .jpeg .gif .bmp .webp");
-                    return;
-                }
-                try {
-                    BufferedImage original = ImageIO.read(imageFile);
-                    if (original == null) {
-                        player.sendMessage(ChatColor.RED + "Failed to read image file: " + imageFile.getName());
-                        return;
-                    }
-                    player.sendMessage(ChatColor.GREEN + "Loading local image: " + imageFile.getName());
-                    processAndQueueTiles(original, null, "local", imageFile.getName(), finalRows, finalCols, player);
-                } catch (Exception e) {
-                    player.sendMessage(ChatColor.RED + "Error reading local image: " + e.getMessage());
-                    getLogger().log(Level.WARNING, "Error processing local image: " + imageFile.getAbsolutePath(), e);
-                }
-            });
-        }
-
         return true;
     }
 
-    private void processAndQueueTiles(BufferedImage original, String url, String source, String fileName,
-                                      int finalRows, int finalCols, Player player) {
-        int fullW = finalCols * TILE_SIZE;
-        int fullH = finalRows * TILE_SIZE;
+    private void sendUsage(Player player) {
+        player.sendMessage(ChatColor.RED + "Usage:");
+        player.sendMessage(ChatColor.RED + "/mapimage create <url> [rowsxcols] [alias]");
+        player.sendMessage(ChatColor.RED + "/mapimage local <filename> [rowsxcols] [alias]");
+        player.sendMessage(ChatColor.RED + "/mapimage get <alias>");
+    }
 
+    private void handleCreate(Player player, String[] args, String source) {
+        boolean local = "local".equals(source);
+        if (args.length < 2 || args.length > 4) {
+            player.sendMessage(ChatColor.RED + "Usage: /mapimage " + args[0].toLowerCase() + " "
+                    + (local ? "<filename>" : "<url>") + " [rowsxcols] [alias]");
+            return;
+        }
+
+        String input = args[1];
+        if (!local && !(input.startsWith("http://") || input.startsWith("https://"))) {
+            player.sendMessage(ChatColor.RED + "The URL must start with http:// or https://");
+            return;
+        }
+
+        int rows = 1, cols = 1;
+        if (args.length >= 3) {
+            int[] size = parseSize(args[2]);
+            if (size == null) {
+                player.sendMessage(ChatColor.RED + "Invalid size '" + args[2] + "'. Use rowsxcols, e.g. 2x3.");
+                return;
+            }
+            rows = size[0];
+            cols = size[1];
+        }
+
+        String alias;
+        if (args.length >= 4) {
+            alias = args[3];
+            if (!ALIAS_PATTERN.matcher(alias).matches()) {
+                player.sendMessage(ChatColor.RED + "Invalid alias. Use only letters, digits, _ and -.");
+                return;
+            }
+            if (aliasTaken(alias)) {
+                player.sendMessage(ChatColor.RED + "An image with alias '" + alias + "' already exists.");
+                return;
+            }
+        } else {
+            alias = uniqueAlias(defaultAliasBase(input));
+        }
+        pendingAliases.add(alias);
+
+        final int finalRows = rows;
+        final int finalCols = cols;
+        final String finalAlias = alias;
+        final UUID author = player.getUniqueId();
+
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                BufferedImage original;
+                String location;
+                if (local) {
+                    File imageFile = resolveLocalFile(input);
+                    if (imageFile == null) {
+                        player.sendMessage(ChatColor.RED + "Could not find image file '" + input + "' in the plugin data folder.");
+                        player.sendMessage(ChatColor.YELLOW + "Supported formats: .png .jpg .jpeg .gif .bmp .webp");
+                        pendingAliases.remove(finalAlias);
+                        return;
+                    }
+                    location = imageFile.getName();
+                    original = ImageIO.read(imageFile);
+                } else {
+                    location = input;
+                    try (InputStream in = new URL(input).openStream()) {
+                        original = ImageIO.read(in);
+                    }
+                }
+                if (original == null) {
+                    player.sendMessage(ChatColor.RED + "Failed to load image.");
+                    pendingAliases.remove(finalAlias);
+                    return;
+                }
+
+                byte[][] tiles = sliceTiles(original, finalRows, finalCols);
+                queueMapCreation(player, new ImageEntry(finalAlias, source, location,
+                        finalRows, finalCols, null, author), tiles);
+                player.sendMessage(ChatColor.GREEN + "Queued map image creation: " + finalRows + "x" + finalCols);
+            } catch (Exception e) {
+                pendingAliases.remove(finalAlias);
+                player.sendMessage(ChatColor.RED + "Error loading image: " + e.getMessage());
+                getLogger().log(Level.WARNING, "Error processing image: " + input, e);
+            }
+        });
+    }
+
+    private void queueMapCreation(Player player, ImageEntry template, byte[][] tiles) {
+        List<Integer> mapIds = new ArrayList<>();
+        for (int i = 0; i < tiles.length; i++) mapIds.add(-1);
+        int[] remaining = {tiles.length};
+
+        for (int i = 0; i < tiles.length; i++) {
+            final int index = i;
+            mapQueue.add(() -> {
+                try {
+                    MapView mapView = Bukkit.createMap(player.getWorld());
+                    mapView.getRenderers().forEach(mapView::removeRenderer);
+                    mapView.addRenderer(new PersistentRenderer(tiles[index]));
+                    try {
+                        mapView.setUnlimitedTracking(true);
+                        mapView.setTrackingPosition(false);
+                    } catch (Throwable ignored) {}
+                    mapIds.set(index, mapView.getId());
+                    player.getInventory().addItem(createMapItem(mapView));
+                } catch (Throwable t) {
+                    getLogger().log(Level.SEVERE, "Failed to create map on main thread", t);
+                } finally {
+                    if (--remaining[0] == 0) {
+                        saveImage(new ImageEntry(template.alias(), template.source(), template.location(),
+                                template.rows(), template.cols(), mapIds, template.author()));
+                        saveData();
+                        pendingAliases.remove(template.alias());
+                        player.sendMessage(ChatColor.GREEN + "Created image '" + template.alias() + "'.");
+                    }
+                }
+            });
+        }
+    }
+
+    private void handleGet(Player player, String[] args) {
+        if (args.length != 2) {
+            player.sendMessage(ChatColor.RED + "Usage: /mapimage get <alias>");
+            return;
+        }
+        ImageEntry entry = readImage(args[1]);
+        if (entry == null) {
+            player.sendMessage(ChatColor.RED + "No image with alias '" + args[1] + "'.");
+            return;
+        }
+        for (int mapId : entry.mapIds()) {
+            if (mapId < 0) continue;
+            MapView view = Bukkit.getMap(mapId);
+            if (view == null) continue;
+            player.getInventory().addItem(createMapItem(view));
+        }
+        player.sendMessage(ChatColor.GREEN + "Gave you image '" + entry.alias() + "' ("
+                + entry.rows() + "x" + entry.cols() + ").");
+    }
+
+    private void restoreImages() {
+        ConfigurationSection images = data.getConfigurationSection("images");
+        if (images == null) return;
+        List<ImageEntry> entries = new ArrayList<>();
+        for (String alias : images.getKeys(false)) {
+            ImageEntry entry = readImage(alias);
+            if (entry != null) entries.add(entry);
+        }
+
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            for (ImageEntry entry : entries) {
+                try {
+                    BufferedImage original = loadImage(entry);
+                    if (original == null) {
+                        getLogger().warning("Cannot re-render image '" + entry.alias() + "': failed to load " + entry.location());
+                        continue;
+                    }
+                    byte[][] tiles = sliceTiles(original, entry.rows(), entry.cols());
+                    for (int i = 0; i < tiles.length && i < entry.mapIds().size(); i++) {
+                        int mapId = entry.mapIds().get(i);
+                        if (mapId < 0) continue;
+                        byte[] pixels = tiles[i];
+                        mapQueue.add(() -> applyRendererToExistingMap(mapId, pixels));
+                    }
+                } catch (Exception e) {
+                    getLogger().log(Level.WARNING, "Failed to re-render image '" + entry.alias() + "'", e);
+                }
+            }
+        });
+    }
+
+    private BufferedImage loadImage(ImageEntry entry) throws IOException {
+        if ("local".equals(entry.source())) {
+            File imageFile = resolveLocalFile(entry.location());
+            return imageFile == null ? null : ImageIO.read(imageFile);
+        }
+        try (InputStream in = new URL(entry.location()).openStream()) {
+            return ImageIO.read(in);
+        }
+    }
+
+    private byte[][] sliceTiles(BufferedImage original, int rows, int cols) {
+        int fullW = cols * TILE_SIZE;
+        int fullH = rows * TILE_SIZE;
         BufferedImage scaled = new BufferedImage(fullW, fullH, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = scaled.createGraphics();
         Image tmp = original.getScaledInstance(fullW, fullH, Image.SCALE_SMOOTH);
@@ -192,135 +317,184 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         g.dispose();
         original.flush();
 
-        for (int tileY = 0; tileY < finalRows; tileY++) {
-            for (int tileX = 0; tileX < finalCols; tileX++) {
-                BufferedImage tile = scaled.getSubimage(tileX * TILE_SIZE, tileY * TILE_SIZE, TILE_SIZE, TILE_SIZE);
-
+        byte[][] tiles = new byte[rows * cols][];
+        for (int tileY = 0; tileY < rows; tileY++) {
+            for (int tileX = 0; tileX < cols; tileX++) {
                 byte[] pixels = new byte[TILE_SIZE * TILE_SIZE];
                 for (int y = 0; y < TILE_SIZE; y++) {
                     for (int x = 0; x < TILE_SIZE; x++) {
-                        java.awt.Color c = new java.awt.Color(tile.getRGB(x, y));
+                        java.awt.Color c = new java.awt.Color(scaled.getRGB(tileX * TILE_SIZE + x, tileY * TILE_SIZE + y));
                         pixels[y * TILE_SIZE + x] = org.bukkit.map.MapPalette.matchColor(c);
                     }
                 }
-                tile.flush();
-
-                final int row = tileY;
-                final int col = tileX;
-                final byte[] tilePixels = pixels;
-
-                mapQueue.add(() -> createMapOnMainThread(
-                        player.getWorld().getName(), url, source, fileName,
-                        row, col, finalRows, finalCols, tilePixels, player));
+                tiles[tileY * cols + tileX] = pixels;
             }
         }
-
         scaled.flush();
-        player.sendMessage(ChatColor.GREEN + "Queued map image creation: " + finalRows + "x" + finalCols);
-    }
-
-    private void createMapOnMainThread(String worldName, String url, String source, String fileName,
-                                       int row, int col, int totalRows, int totalCols,
-                                       byte[] pixels, Player giver) {
-        try {
-            MapView mapView = Bukkit.createMap(Bukkit.getWorld(worldName));
-            int mapId = mapView.getId();
-
-            mapView.getRenderers().forEach(mapView::removeRenderer);
-            mapView.addRenderer(new PersistentRenderer(pixels));
-
-            try {
-                mapView.setUnlimitedTracking(true);
-                mapView.setTrackingPosition(false);
-            } catch (Throwable ignored) {}
-
-            // persist
-            ConfigurationSection entry = config.createSection("maps." + mapId);
-            entry.set("source", source);
-            if ("local".equals(source)) {
-                entry.set("file", fileName);
-            } else {
-                entry.set("url", url);
-            }
-            entry.set("row", row);
-            entry.set("col", col);
-            entry.set("totalRows", totalRows);
-            entry.set("totalCols", totalCols);
-            saveConfig();
-
-            giver.getInventory().addItem(createMapItem(mapView));
-
-        } catch (Throwable t) {
-            getLogger().log(Level.SEVERE, "Failed to create map on main thread", t);
-        }
-    }
-
-    private void reRenderMapAsync(int mapId, String url, int row, int col, int totalRows, int totalCols) {
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            try (InputStream in = new URL(url).openStream()) {
-                BufferedImage original = ImageIO.read(in);
-                if (original == null) return;
-
-                byte[] pixels = extractTilePixels(original, row, col, totalRows, totalCols);
-
-                mapQueue.add(() -> applyRendererToExistingMap(mapId, pixels));
-            } catch (Exception e) {
-                getLogger().log(Level.WARNING, "Failed to re-download map image: " + url, e);
-            }
-        });
-    }
-
-    private void reRenderMapFromFile(int mapId, String fileName, int row, int col, int totalRows, int totalCols) {
-        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            File imageFile = resolveLocalFile(fileName);
-            if (imageFile == null) {
-                getLogger().warning("Cannot re-render map " + mapId + ": local file not found: " + fileName);
-                return;
-            }
-            try {
-                BufferedImage original = ImageIO.read(imageFile);
-                if (original == null) return;
-
-                byte[] pixels = extractTilePixels(original, row, col, totalRows, totalCols);
-
-                mapQueue.add(() -> applyRendererToExistingMap(mapId, pixels));
-            } catch (Exception e) {
-                getLogger().log(Level.WARNING, "Failed to re-render map " + mapId + " from file: " + fileName, e);
-            }
-        });
-    }
-
-    private byte[] extractTilePixels(BufferedImage original, int row, int col, int totalRows, int totalCols) {
-        int fullW = totalCols * TILE_SIZE;
-        int fullH = totalRows * TILE_SIZE;
-        BufferedImage scaled = new BufferedImage(fullW, fullH, BufferedImage.TYPE_INT_RGB);
-        Graphics2D g = scaled.createGraphics();
-        Image tmp = original.getScaledInstance(fullW, fullH, Image.SCALE_SMOOTH);
-        g.drawImage(tmp, 0, 0, null);
-        g.dispose();
-        original.flush();
-
-        BufferedImage tile = scaled.getSubimage(col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE);
-        byte[] pixels = new byte[TILE_SIZE * TILE_SIZE];
-        for (int y = 0; y < TILE_SIZE; y++) {
-            for (int x = 0; x < TILE_SIZE; x++) {
-                java.awt.Color c = new java.awt.Color(tile.getRGB(x, y));
-                pixels[y * TILE_SIZE + x] = org.bukkit.map.MapPalette.matchColor(c);
-            }
-        }
-        tile.flush();
-        scaled.flush();
-        return pixels;
+        return tiles;
     }
 
     private void applyRendererToExistingMap(int mapId, byte[] pixels) {
         try {
-            MapView mapView = Bukkit.getMap((short) mapId);
+            MapView mapView = Bukkit.getMap(mapId);
             if (mapView == null) return;
             mapView.getRenderers().forEach(mapView::removeRenderer);
             mapView.addRenderer(new PersistentRenderer(pixels));
         } catch (Throwable t) {
             getLogger().log(Level.WARNING, "Failed to re-render map " + mapId, t);
+        }
+    }
+
+    private void migrateLegacyMaps() {
+        ConfigurationSection legacy = config.getConfigurationSection("maps");
+        if (legacy == null) return;
+
+        Map<String, List<ImageEntry>> groups = new LinkedHashMap<>();
+        List<String> keys = new ArrayList<>(legacy.getKeys(false));
+        keys.sort((a, b) -> {
+            try {
+                return Integer.compare(Integer.parseInt(a), Integer.parseInt(b));
+            } catch (NumberFormatException e) {
+                return a.compareTo(b);
+            }
+        });
+
+        int migratedMaps = 0;
+        for (String key : keys) {
+            ConfigurationSection entry = legacy.getConfigurationSection(key);
+            if (entry == null) continue;
+            int mapId;
+            try {
+                mapId = Integer.parseInt(key);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            String source = entry.getString("source", "url");
+            String location = "local".equals(source) ? entry.getString("file") : entry.getString("url");
+            int row = entry.getInt("row");
+            int col = entry.getInt("col");
+            int rows = entry.getInt("totalRows", 1);
+            int cols = entry.getInt("totalCols", 1);
+            if (location == null || rows < 1 || cols < 1 || row < 0 || col < 0 || row >= rows || col >= cols) {
+                getLogger().warning("Skipping invalid legacy map entry " + key);
+                continue;
+            }
+
+            int index = row * cols + col;
+            List<ImageEntry> copies = groups.computeIfAbsent(source + "|" + location + "|" + rows + "x" + cols,
+                    k -> new ArrayList<>());
+            ImageEntry target = null;
+            for (ImageEntry copy : copies) {
+                if (copy.mapIds().get(index) < 0) {
+                    target = copy;
+                    break;
+                }
+            }
+            if (target == null) {
+                List<Integer> ids = new ArrayList<>();
+                for (int i = 0; i < rows * cols; i++) ids.add(-1);
+                target = new ImageEntry(null, source, location, rows, cols, ids, null);
+                copies.add(target);
+            }
+            target.mapIds().set(index, mapId);
+            migratedMaps++;
+        }
+
+        int migratedImages = 0;
+        for (List<ImageEntry> copies : groups.values()) {
+            for (ImageEntry copy : copies) {
+                String alias = uniqueAlias(defaultAliasBase(copy.location()));
+                saveImage(new ImageEntry(alias, copy.source(), copy.location(), copy.rows(), copy.cols(),
+                        copy.mapIds(), null));
+                migratedImages++;
+            }
+        }
+
+        if (!saveData()) {
+            getLogger().severe("Could not save images.yml; legacy maps stay in config.yml.");
+            return;
+        }
+        config.set("maps", null);
+        saveConfig();
+        getLogger().info("Migrated " + migratedMaps + " legacy maps into " + migratedImages + " images.");
+    }
+
+    private ImageEntry readImage(String alias) {
+        ConfigurationSection section = data.getConfigurationSection("images." + alias);
+        if (section == null) return null;
+        String source = section.getString("source", "url");
+        String location = "local".equals(source) ? section.getString("file") : section.getString("url");
+        if (location == null) return null;
+        String authorString = section.getString("author");
+        UUID author = null;
+        if (authorString != null) {
+            try {
+                author = UUID.fromString(authorString);
+            } catch (IllegalArgumentException ignored) {}
+        }
+        return new ImageEntry(alias, source, location, section.getInt("rows", 1), section.getInt("cols", 1),
+                section.getIntegerList("maps"), author);
+    }
+
+    private void saveImage(ImageEntry entry) {
+        ConfigurationSection section = data.createSection("images." + entry.alias());
+        section.set("source", entry.source());
+        section.set("local".equals(entry.source()) ? "file" : "url", entry.location());
+        section.set("rows", entry.rows());
+        section.set("cols", entry.cols());
+        if (entry.author() != null) section.set("author", entry.author().toString());
+        section.set("maps", entry.mapIds());
+    }
+
+    private boolean saveData() {
+        try {
+            data.save(dataFile);
+            return true;
+        } catch (IOException e) {
+            getLogger().log(Level.SEVERE, "Failed to save " + dataFile.getName(), e);
+            return false;
+        }
+    }
+
+    private boolean aliasTaken(String alias) {
+        return pendingAliases.contains(alias) || data.isConfigurationSection("images." + alias);
+    }
+
+    private String uniqueAlias(String base) {
+        if (!aliasTaken(base)) return base;
+        for (int n = 2; ; n++) {
+            String candidate = base + "-" + n;
+            if (!aliasTaken(candidate)) return candidate;
+        }
+    }
+
+    private String defaultAliasBase(String input) {
+        String name = input;
+        if (input.startsWith("http://") || input.startsWith("https://")) {
+            try {
+                String path = new URI(input).getRawPath();
+                name = path == null ? "" : URLDecoder.decode(path, StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                name = "";
+            }
+        }
+        name = name.substring(name.lastIndexOf('/') + 1);
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) name = name.substring(0, dot);
+        name = name.replaceAll("[^A-Za-z0-9_-]", "");
+        return name.isEmpty() ? UUID.randomUUID().toString() : name;
+    }
+
+    private static int[] parseSize(String value) {
+        Matcher m = SIZE_PATTERN.matcher(value);
+        if (!m.matches()) return null;
+        try {
+            int rows = Integer.parseInt(m.group(1));
+            int cols = Integer.parseInt(m.group(2));
+            if (rows < 1 || cols < 1) return null;
+            return new int[]{rows, cols};
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 
@@ -354,6 +528,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         mapItem.setItemMeta(meta);
         return mapItem;
     }
+
+    private record ImageEntry(String alias, String source, String location, int rows, int cols,
+                              List<Integer> mapIds, UUID author) {}
 
     private static class PersistentRenderer extends MapRenderer {
         private final byte[] pixels;
