@@ -119,6 +119,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             case "local" -> handleCreate(player, args, "local");
             case "get" -> handleGet(player, args);
             case "list" -> handleList(player, args);
+            case "delete" -> handleDelete(player, args);
             default -> sendUsage(player);
         }
         return true;
@@ -130,6 +131,42 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         player.sendMessage(ChatColor.RED + "/mapimage local <filename> [rowsxcols] [alias]");
         player.sendMessage(ChatColor.RED + "/mapimage get <alias>");
         player.sendMessage(ChatColor.RED + "/mapimage list [page]");
+        player.sendMessage(ChatColor.RED + "/mapimage delete <alias>");
+    }
+
+    private void handleDelete(Player player, String[] args) {
+        if (args.length != 2) {
+            player.sendMessage(ChatColor.RED + "Usage: /mapimage delete <alias>");
+            return;
+        }
+        ImageEntry entry = readImage(args[1]);
+        if (entry == null) {
+            player.sendMessage(ChatColor.RED + "No image with alias '" + args[1] + "'.");
+            return;
+        }
+        if (!player.isOp() && !player.getUniqueId().equals(entry.author())) {
+            player.sendMessage(ChatColor.RED + "You can only delete images you created.");
+            return;
+        }
+
+        List<Integer> deletedMaps = new ArrayList<>(data.getIntegerList("deleted-maps"));
+        for (int mapId : entry.mapIds()) {
+            if (mapId < 0) continue;
+            blankMap(mapId);
+            deletedMaps.add(mapId);
+        }
+        data.set("deleted-maps", deletedMaps);
+        data.set("images." + entry.alias(), null);
+        saveData();
+        player.sendMessage(ChatColor.GREEN + "Deleted image '" + entry.alias() + "'.");
+    }
+
+    private void blankMap(int mapId) {
+        MapView mapView = Bukkit.getMap(mapId);
+        if (mapView == null) return;
+        mapView.getRenderers().forEach(mapView::removeRenderer);
+        mapView.addRenderer(new BlankRenderer());
+        mapView.setLocked(true);
     }
 
     private void handleList(Player player, String[] args) {
@@ -313,6 +350,10 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private void restoreImages() {
+        for (int mapId : data.getIntegerList("deleted-maps")) {
+            mapQueue.add(() -> blankMap(mapId));
+        }
+
         ConfigurationSection images = data.getConfigurationSection("images");
         if (images == null) return;
         List<ImageEntry> entries = new ArrayList<>();
@@ -577,6 +618,17 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
     private record ImageEntry(String alias, String source, String location, int rows, int cols,
                               List<Integer> mapIds, UUID author) {}
+
+    private static class BlankRenderer extends MapRenderer {
+        @Override
+        public void render(MapView view, MapCanvas canvas, org.bukkit.entity.Player player) {
+            for (int y = 0; y < TILE_SIZE; y++) {
+                for (int x = 0; x < TILE_SIZE; x++) {
+                    canvas.setPixel(x, y, (byte) 0);
+                }
+            }
+        }
+    }
 
     private static class PersistentRenderer extends MapRenderer {
         private final byte[] pixels;

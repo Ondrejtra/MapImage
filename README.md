@@ -8,6 +8,7 @@ A useful plugin for utility/moderation purposes that allows you to create a map 
     - `alias` is the name the image is stored under. If left out, it is taken from the image name (with a `-2`, `-3`, ... suffix if that name is taken). Allowed characters are letters, digits, `_` and `-`.
 - `/mapimage get <alias>` gives you the maps of an existing image.
 - `/mapimage list [page]` lists all images by alias.
+- `/mapimage delete <alias>` deletes an image you created; OPs can delete any image. Its existing maps go blank.
 
 Images are stored in `images.yml` in the plugin's data folder. Maps created by version <2.0 (stored in `config.yml`) are moved there automatically on the first start.
 
