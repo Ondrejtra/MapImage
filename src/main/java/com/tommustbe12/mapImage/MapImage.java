@@ -1070,7 +1070,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
     }
 
     private static class PersistentRenderer extends MapRenderer {
-        private final byte[] pixels;
+        private byte[] pixels;
         private boolean rendered;
 
         public PersistentRenderer(byte[] pixels) {
@@ -1087,6 +1087,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                     canvas.setPixel(x, y, pixels[y * TILE_SIZE + x]);
                 }
             }
+            pixels = null;
         }
     }
 }
