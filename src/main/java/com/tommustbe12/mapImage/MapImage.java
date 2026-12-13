@@ -816,8 +816,12 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                               List<Integer> mapIds, UUID author) {}
 
     private static class BlankRenderer extends MapRenderer {
+        private boolean rendered;
+
         @Override
         public void render(MapView view, MapCanvas canvas, org.bukkit.entity.Player player) {
+            if (rendered) return;
+            rendered = true;
             for (int y = 0; y < TILE_SIZE; y++) {
                 for (int x = 0; x < TILE_SIZE; x++) {
                     canvas.setPixel(x, y, (byte) 0);
@@ -828,6 +832,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
     private static class PersistentRenderer extends MapRenderer {
         private final byte[] pixels;
+        private boolean rendered;
 
         public PersistentRenderer(byte[] pixels) {
             super(false);
@@ -836,6 +841,8 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
         @Override
         public void render(MapView view, MapCanvas canvas, org.bukkit.entity.Player player) {
+            if (rendered) return;
+            rendered = true;
             for (int y = 0; y < TILE_SIZE; y++) {
                 for (int x = 0; x < TILE_SIZE; x++) {
                     canvas.setPixel(x, y, pixels[y * TILE_SIZE + x]);
