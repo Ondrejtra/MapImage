@@ -3,6 +3,7 @@ package com.tommustbe12.mapImage;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -86,6 +87,9 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         maxSize = readLimit("max-size");
         maxSourceDimensions = readLimit("max-source-dimensions");
         maxSourceMegabytes = readMegabytes("max-source-size");
+        if (maxSize[0] == 0) getLogger().warning("max-size is disabled, players can create images of any size.");
+        if (maxSourceDimensions[0] == 0) getLogger().warning("max-source-dimensions is disabled, source images of any dimensions are accepted.");
+        if (maxSourceMegabytes == 0) getLogger().warning("max-source-size is disabled, source images of any file size are accepted.");
 
         dataFile = new File(getDataFolder(), "images.yml");
         data = YamlConfiguration.loadConfiguration(dataFile);
@@ -295,6 +299,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         final int finalCols = cols;
         final String finalAlias = alias;
         final UUID author = player.getUniqueId();
+        final World world = player.getWorld();
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
@@ -323,7 +328,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
 
                 byte[][] tiles = sliceTiles(original, finalRows, finalCols);
                 writeCache(finalAlias, tiles);
-                queueMapCreation(player, new ImageEntry(finalAlias, source, location,
+                queueMapCreation(player, world, new ImageEntry(finalAlias, source, location,
                         finalRows, finalCols, null, author), tiles);
                 player.sendMessage(ChatColor.GREEN + "Queued map image creation: " + finalRows + "x" + finalCols);
             } catch (Exception e) {
@@ -334,7 +339,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
         });
     }
 
-    private void queueMapCreation(Player player, ImageEntry template, byte[][] tiles) {
+    private void queueMapCreation(Player player, World world, ImageEntry template, byte[][] tiles) {
         List<Integer> mapIds = new ArrayList<>();
         for (int i = 0; i < tiles.length; i++) mapIds.add(-1);
         int[] remaining = {tiles.length};
@@ -343,7 +348,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             final int index = i;
             mapQueue.add(() -> {
                 try {
-                    MapView mapView = Bukkit.createMap(player.getWorld());
+                    MapView mapView = Bukkit.createMap(world);
                     mapView.getRenderers().forEach(mapView::removeRenderer);
                     mapView.addRenderer(new PersistentRenderer(tiles[index]));
                     try {
@@ -351,7 +356,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
                         mapView.setTrackingPosition(false);
                     } catch (Throwable ignored) {}
                     mapIds.set(index, mapView.getId());
-                    player.getInventory().addItem(createMapItem(mapView));
+                    if (player.isOnline()) giveItem(player, createMapItem(mapView));
                 } catch (Throwable t) {
                     getLogger().log(Level.SEVERE, "Failed to create map on main thread", t);
                 } finally {
@@ -381,7 +386,7 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             if (mapId < 0) continue;
             MapView view = Bukkit.getMap(mapId);
             if (view == null) continue;
-            player.getInventory().addItem(createMapItem(view));
+            giveItem(player, createMapItem(view));
         }
         player.sendMessage(ChatColor.GREEN + "Gave you image '" + entry.alias() + "' ("
                 + entry.rows() + "x" + entry.cols() + ").");
@@ -775,6 +780,12 @@ public class MapImage extends JavaPlugin implements CommandExecutor {
             return file.isFile() && file.getCanonicalFile().toPath().startsWith(folder.getCanonicalFile().toPath());
         } catch (IOException e) {
             return false;
+        }
+    }
+
+    private void giveItem(Player player, ItemStack item) {
+        for (ItemStack leftover : player.getInventory().addItem(item).values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), leftover);
         }
     }
 
